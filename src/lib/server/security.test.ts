@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   enforceRateLimit,
   generateCsrfToken,
+  getClientIp,
   sanitizeNumber,
   sanitizeText,
   sanitizeUrl,
@@ -50,6 +51,22 @@ describe('security helpers', () => {
   it('validates URLs', () => {
     expect(sanitizeUrl('https://example.com/path')).toBe('https://example.com/path');
     expect(sanitizeUrl('javascript:alert(1)')).toBeNull();
+  });
+
+  it('uses the Vercel edge address and ignores other forwarding headers', () => {
+    vi.stubEnv('VERCEL', '1');
+    try {
+      const request = new Request('https://zimestimate.com/api/support', {
+        headers: { 'x-forwarded-for': '192.0.2.12', 'x-vercel-forwarded-for': '192.0.2.20' },
+      });
+      expect(getClientIp(request)).toBe('192.0.2.20');
+      const missing = new Request('https://zimestimate.com/api/support', {
+        headers: { 'x-forwarded-for': '192.0.2.12' },
+      });
+      expect(getClientIp(missing)).toBe('unknown');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('enforces rate limits after the threshold', async () => {

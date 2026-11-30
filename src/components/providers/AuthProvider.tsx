@@ -29,7 +29,6 @@ type EditableProfile = Pick<
     | 'notify_quote_updates'
     | 'notify_price_alerts'
     | 'notify_project_reminders'
-    | 'telegram_chat_id'
 >;
 
 interface AuthContextType extends AuthState {

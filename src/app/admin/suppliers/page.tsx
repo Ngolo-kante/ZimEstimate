@@ -25,7 +25,7 @@ import ErrorState from '@/components/ui/ErrorState';
 import type { SupplierApplication, SupplierApplicationStatus, SupplierDocument } from '@/lib/database.types';
 import {
   getSupplierApplicationDocuments,
-  notifySupplierApplicationStatus,
+  downloadSupplierDocument,
   reviewSupplierDocument,
 } from '@/lib/services/suppliers';
 
@@ -169,10 +169,6 @@ export default function AdminSuppliersPage() {
       console.error('Error approving application:', error);
       alert('Failed to approve application: ' + error.message);
     } else {
-      const application = applications.find(app => app.id === applicationId) || selectedApp;
-      if (application) {
-        await notifySupplierApplicationStatus(application, 'approved');
-      }
       await loadApplications();
       setSelectedApp(null);
     }
@@ -197,7 +193,6 @@ export default function AdminSuppliersPage() {
       console.error('Error rejecting application:', error);
       alert('Failed to reject application: ' + error.message);
     } else {
-      await notifySupplierApplicationStatus(selectedApp, 'rejected', rejectionReason.trim());
       await loadApplications();
       setSelectedApp(null);
       setShowRejectModal(false);
@@ -214,10 +209,6 @@ export default function AdminSuppliersPage() {
     if (error) {
       console.error('Error updating status:', error);
     } else {
-      const application = applications.find(app => app.id === applicationId) || selectedApp;
-      if (application) {
-        await notifySupplierApplicationStatus(application, 'under_review');
-      }
       await loadApplications();
     }
   };
@@ -677,16 +668,13 @@ export default function AdminSuppliersPage() {
                             {doc.file_name || 'Document'}
                           </div>
                           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                            {doc.file_url && (
-                              <a
-                                href={doc.file_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                style={{ fontSize: '0.75rem', color: '#2563eb', textDecoration: 'none' }}
-                              >
-                                View file
-                              </a>
-                            )}
+                            <button type="button" style={{ fontSize: '0.75rem', color: '#2563eb' }} onClick={async () => {
+                              const url = await downloadSupplierDocument(doc);
+                              if (url) window.location.assign(url);
+                              else alert('The document could not be downloaded.');
+                            }}>
+                              Download file
+                            </button>
                             <span style={{
                               fontSize: '0.7rem',
                               fontWeight: 600,

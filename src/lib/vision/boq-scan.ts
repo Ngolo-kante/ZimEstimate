@@ -177,7 +177,7 @@ export async function extractBoqFromImage(
     // Returned as an empty, honest result rather than thrown. The caller shows
     // "we could not read this" and keeps the upload, which is more useful than
     // a stack trace and a lost file.
-    console.error('Failed to parse BOQ scan response. Raw text:', text);
+    console.error('Failed to parse BOQ scan response.');
     return {
       title: null,
       supplierName: null,

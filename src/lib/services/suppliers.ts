@@ -3,12 +3,8 @@
 
 import { supabase } from '@/lib/supabase';
 import { logger } from '@/lib/logger';
+import { validateDocumentFile } from '@/lib/documentFiles';
 import { mapSupabaseError } from '@/lib/services/supabase-helpers';
-import {
-  getNotificationPreferences,
-  queueNotificationDelivery,
-  renderNotificationTemplate,
-} from '@/lib/services/notifications';
 import type {
   SupplierApplication,
   SupplierApplicationInsert,
@@ -23,7 +19,6 @@ import type {
   SupplierDocumentUpdate,
 } from '@/lib/database.types';
 import { checkProductLimit, requirePlanFeature } from '@/lib/services/subscriptions';
-import type { NotificationChannel, NotificationTemplateKey } from '@/lib/services/notifications';
 
 export interface SupplierRegistrationData {
   businessName: string;
@@ -50,89 +45,6 @@ export type SupplierDocumentType =
 
 export type SupplierDocumentStatus = 'pending' | 'verified' | 'rejected';
 
-const SUPPLIER_STATUS_TEMPLATE: Record<SupplierApplicationStatus, NotificationTemplateKey | null> = {
-  pending: 'supplier_application_submitted',
-  under_review: 'supplier_application_under_review',
-  approved: 'supplier_application_approved',
-  rejected: 'supplier_application_rejected',
-};
-
-async function queueSupplierNotification(options: {
-  userId: string;
-  templateKey: NotificationTemplateKey;
-  payload: Record<string, string | number | null | undefined>;
-  contactEmail?: string | null;
-  contactPhone?: string | null;
-}): Promise<{ queued: number; error?: string }> {
-  const { preferences, error } = await getNotificationPreferences(options.userId);
-  if (error) {
-    logger.error('Supplier notifications: preference lookup failed', { error });
-  }
-
-  const channels: NotificationChannel[] = [];
-  if (preferences?.notify_email) channels.push('email');
-  if (preferences?.notify_whatsapp) channels.push('whatsapp');
-  if (preferences?.notify_push) channels.push('push');
-
-  if (channels.length === 0) {
-    return { queued: 0 };
-  }
-
-  let queued = 0;
-  for (const channel of channels) {
-    const message = renderNotificationTemplate(options.templateKey, channel, options.payload);
-    const { error: deliveryError } = await queueNotificationDelivery({
-      user_id: options.userId,
-      channel,
-      template_key: options.templateKey,
-      payload: {
-        ...options.payload,
-        title: message.title,
-        body: message.body,
-        contact_email: options.contactEmail,
-        contact_phone: options.contactPhone,
-      },
-      status: 'queued',
-    });
-    if (deliveryError) {
-      logger.error('Supplier notifications: queue failed', { error: deliveryError });
-      continue;
-    }
-    queued += 1;
-  }
-
-  return { queued };
-}
-
-export async function notifySupplierApplicationStatus(
-  application: SupplierApplication,
-  status: SupplierApplicationStatus,
-  reason?: string | null
-): Promise<{ queued: number }> {
-  const templateKey = SUPPLIER_STATUS_TEMPLATE[status];
-  if (!templateKey) {
-    return { queued: 0 };
-  }
-
-  const payload = {
-    businessName: application.business_name,
-    reason: reason || application.rejection_reason || 'Not specified',
-  };
-
-  const { queued } = await queueSupplierNotification({
-    userId: application.user_id,
-    templateKey,
-    payload,
-    contactEmail: application.contact_email,
-    contactPhone: application.contact_phone,
-  });
-
-  return { queued };
-}
-
-/**
- * Submit a new supplier application
- */
 /** Submit a new supplier application for review. */
 export async function submitSupplierApplication(
   userId: string,
@@ -168,7 +80,6 @@ export async function submitSupplierApplication(
   }
 
   const application = result as SupplierApplication;
-  await notifySupplierApplicationStatus(application, 'pending');
 
   return { success: true, applicationId: application.id };
 }
@@ -425,33 +336,6 @@ export async function revokeSupplierApiKey(
   return { success: true };
 }
 
-/**
- * Upload business license file
- */
-/** Upload a supplier business license document. */
-export async function uploadBusinessLicense(
-  userId: string,
-  file: File
-): Promise<{ success: boolean; url?: string; error?: string }> {
-  const fileExt = file.name.split('.').pop();
-  const fileName = `${userId}/business-license-${Date.now()}.${fileExt}`;
-
-  const { error: uploadError } = await supabase.storage
-    .from('supplier-documents')
-    .upload(fileName, file);
-
-  if (uploadError) {
-    logger.error('Upload business license failed', { error: uploadError });
-    return { success: false, error: uploadError.message };
-  }
-
-  const { data: urlData } = supabase.storage
-    .from('supplier-documents')
-    .getPublicUrl(fileName);
-
-  return { success: true, url: urlData.publicUrl };
-}
-
 /** Upload a supplier document for verification. */
 export async function uploadSupplierDocument(options: {
   userId: string;
@@ -459,27 +343,23 @@ export async function uploadSupplierDocument(options: {
   file: File;
   applicationId?: string;
   supplierId?: string;
-}): Promise<{ success: boolean; document?: SupplierDocument; url?: string; error?: string }> {
-  if (!options.applicationId && !options.supplierId) {
-    return { success: false, error: 'Missing application or supplier reference' };
+}): Promise<{ success: boolean; document?: SupplierDocument; error?: string }> {
+  if (Boolean(options.applicationId) === Boolean(options.supplierId)) {
+    return { success: false, error: 'Choose an application or supplier for this document.' };
   }
 
-  const fileExt = options.file.name.split('.').pop() || 'bin';
-  const ownerPath = options.applicationId ? `applications/${options.applicationId}` : `suppliers/${options.supplierId}`;
-  const fileName = `${ownerPath}/${options.documentType}-${Date.now()}.${fileExt}`;
+  const invalidFile = validateDocumentFile(options.file);
+  if (invalidFile) return { success: false, error: invalidFile };
 
-  const { error: uploadError } = await supabase.storage
-    .from('supplier-documents')
-    .upload(fileName, options.file);
+  const ownerPath = options.applicationId ? `applications/${options.applicationId}` : `suppliers/${options.supplierId}`;
+  const fileName = `${ownerPath}/${options.documentType}-${crypto.randomUUID()}`;
+  const bucket = supabase.storage.from('supplier-documents');
+  const { error: uploadError } = await bucket.upload(fileName, options.file);
 
   if (uploadError) {
     logger.error('Upload supplier document failed', { error: uploadError });
     return { success: false, error: uploadError.message };
   }
-
-  const { data: urlData } = supabase.storage
-    .from('supplier-documents')
-    .getPublicUrl(fileName);
 
   const payload: SupplierDocumentInsert = {
     application_id: options.applicationId || null,
@@ -487,7 +367,7 @@ export async function uploadSupplierDocument(options: {
     document_type: options.documentType,
     file_name: options.file.name,
     file_path: fileName,
-    file_url: urlData.publicUrl,
+    file_url: null,
     status: 'pending',
     uploaded_by: options.userId,
   };
@@ -499,18 +379,19 @@ export async function uploadSupplierDocument(options: {
     .single();
 
   if (insertError) {
+    await bucket.remove([fileName]);
     logger.error('Insert supplier document failed', { error: insertError });
     return { success: false, error: insertError.message };
   }
 
-  if (options.documentType === 'business_license' && options.applicationId) {
-    await supabase
-      .from('supplier_applications')
-      .update({ business_license_url: urlData.publicUrl } as never)
-      .eq('id', options.applicationId);
-  }
+  return { success: true, document: document as SupplierDocument };
+}
 
-  return { success: true, document: document as SupplierDocument, url: urlData.publicUrl };
+/** Create a short-lived download link under the viewer's Storage permissions. */
+export async function downloadSupplierDocument(document: SupplierDocument): Promise<string | null> {
+  const { data, error } = await supabase.storage.from('supplier-documents')
+    .createSignedUrl(document.file_path, 60, { download: document.file_name || true });
+  return error ? null : data.signedUrl;
 }
 
 /** Fetch documents for a supplier application. */

@@ -126,8 +126,8 @@ All of the following is committed on `unified` and verified in production.
 | **BOQ accuracy** | Roof sheet coverage 0.85m² → 2.06m² (was ordering 2.4× too much). Cement $7.50 → $11.29/$13.35. IBR split by gauge. |
 | **Quick projects** | Questions with a `defaultValue` no longer fail validation untouched. Labour section rebuilt (it had no stylesheet at all). |
 
-**Test accounts.** `builder@zimestimate.test` password is `ZimTest2026!reset`
-(changed while verifying the reset flow). Project
+**Test accounts.** Create access-controlled QA accounts through Supabase Auth.
+Project
 `b10a81ab-191f-4438-a51d-0832ce6d8594` is audit data I created — see
 `PROJECT_EXPERIENCE_OVERHAUL.md` §3 for the full cleanup list.
 

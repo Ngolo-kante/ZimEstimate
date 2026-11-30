@@ -14,10 +14,10 @@ import { createServiceRoleClient } from '@/lib/supabase';
 import { sendTelegram } from '@/lib/server/messaging';
 
 function validSecret(request: Request): boolean {
-  const expected = process.env.TELEGRAM_WEBHOOK_SECRET || '';
-  const given = request.headers.get('x-telegram-bot-api-secret-token') || '';
+  const expected = Buffer.from(process.env.TELEGRAM_WEBHOOK_SECRET || '');
+  const given = Buffer.from(request.headers.get('x-telegram-bot-api-secret-token') || '');
   if (!expected || given.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+  return timingSafeEqual(given, expected);
 }
 
 export async function POST(request: Request) {

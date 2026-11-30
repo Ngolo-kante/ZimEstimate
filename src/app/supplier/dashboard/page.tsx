@@ -38,6 +38,7 @@ import {
   revokeSupplierApiKey,
   getSupplierApplicationDocuments,
   getSupplierDocuments,
+  downloadSupplierDocument,
   uploadSupplierDocument,
 } from '@/lib/services/suppliers';
 import {
@@ -1189,16 +1190,13 @@ export default function SupplierDashboardPage() {
                                 {doc.document_type.replace(/_/g, ' ')}
                               </div>
                               <div className="text-xs text-secondary">{doc.file_name || 'Document'}</div>
-                              {doc.file_url && (
-                                <a
-                                  href={doc.file_url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="text-xs text-accent hover:underline"
-                                >
-                                  View file
-                                </a>
-                              )}
+                              <button type="button" className="text-xs text-accent hover:underline" onClick={async () => {
+                                const url = await downloadSupplierDocument(doc);
+                                if (url) window.location.assign(url);
+                                else alert('The document could not be downloaded.');
+                              }}>
+                                Download file
+                              </button>
                             </div>
                             <span className={`text-xs font-semibold uppercase ${statusColor}`}>
                               {doc.status}

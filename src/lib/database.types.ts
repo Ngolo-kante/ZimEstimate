@@ -2232,7 +2232,7 @@ export interface SupplierDocument {
     document_type: string;
     file_name: string;
     file_path: string;
-    file_url: string;
+    file_url: string | null;
     status: 'pending' | 'verified' | 'rejected';
     uploaded_by: string;
     reviewed_by: string | null;

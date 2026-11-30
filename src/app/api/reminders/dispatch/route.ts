@@ -9,6 +9,7 @@ import { runActiveScrapers } from '@/lib/server/scraperRunner';
 import { sendEmail, escapeHtml } from '@/lib/server/email';
 import { getSiteUrl } from '@/lib/siteUrl';
 import { channelStatus, sendSms, sendTelegram, sendWhatsApp } from '@/lib/server/messaging';
+import { getVerifiedNotificationPhones } from '@/lib/server/notificationPhones';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -18,11 +19,11 @@ export const maxDuration = 60;
 type DeliveryChannel = 'email' | 'sms' | 'whatsapp' | 'telegram';
 
 type ReminderRow = Pick<Database['public']['Tables']['reminders']['Row'],
-  'id' | 'user_id' | 'project_id' | 'message' | 'phone_number' | 'scheduled_date'
+  'id' | 'user_id' | 'project_id' | 'message' | 'scheduled_date'
 >;
 
 type ProfileRow = Pick<Database['public']['Tables']['profiles']['Row'],
-  'id' | 'email' | 'phone_number' | 'telegram_chat_id' | 'notify_project_reminders' | 'notify_email' | 'notify_whatsapp'
+  'id' | 'email' | 'is_suspended' | 'telegram_chat_id' | 'notify_project_reminders' | 'notify_email' | 'notify_whatsapp'
 >;
 
 type ProjectRow = Pick<Database['public']['Tables']['projects']['Row'], 'id' | 'name'>;
@@ -79,17 +80,6 @@ async function sendEmailReminder(to: string, subject: string, message: string, p
   if (!sent) {
     throw new Error('Email could not be sent (check RESEND_API_KEY).');
   }
-}
-
-/**
- * The number to text. Reminder rows carry a phone only because the column
- * is NOT NULL, and the app fills it with "0000000000" when there is none —
- * which this used to prefer over the person's real number.
- */
-function reminderPhone(reminderPhoneNumber: string | null, profilePhone: string | null): string {
-  const own = (reminderPhoneNumber || '').replace(/\D/g, '');
-  if (own && !/^0+$/.test(own)) return reminderPhoneNumber as string;
-  return profilePhone || '';
 }
 
 async function markReminderSent(supabase: SupabaseClient<Database>, reminderId: string) {
@@ -224,7 +214,7 @@ export async function POST(request: Request) {
   const nowIso = new Date().toISOString();
   const { data: dueReminders, error: reminderError } = await supabase
     .from('reminders')
-    .select('id, user_id, project_id, message, phone_number, scheduled_date')
+    .select('id, user_id, project_id, message, scheduled_date')
     .eq('is_sent', false)
     .lte('scheduled_date', nowIso)
     .order('scheduled_date', { ascending: true })
@@ -244,7 +234,7 @@ export async function POST(request: Request) {
 
   const { data: profilesData, error: profileError } = await supabase
     .from('profiles')
-    .select('id, email, phone_number, telegram_chat_id, notify_project_reminders, notify_email, notify_whatsapp')
+    .select('id, email, is_suspended, telegram_chat_id, notify_project_reminders, notify_email, notify_whatsapp')
     .in('id', userIds);
 
   if (profileError) {
@@ -269,6 +259,13 @@ export async function POST(request: Request) {
   const results: Array<{ id: string; status: 'sent' | 'failed' | 'skipped'; channel?: DeliveryChannel; error?: string }> = [];
 
   const sendable = channelStatus();
+  const phoneUserIds = new Set(reminders.filter((entry) => /^\[(SMS|WHATSAPP)\]/i.test(entry.message || '')).map((entry) => entry.user_id));
+  let phones: Map<string, string>;
+  try {
+    phones = await getVerifiedNotificationPhones(supabase, [...phoneUserIds]);
+  } catch {
+    return NextResponse.json({ error: 'Could not check verified phone numbers.' }, { status: 503 });
+  }
 
   for (const reminder of reminders) {
     const profile = profileById.get(reminder.user_id);
@@ -277,17 +274,20 @@ export async function POST(request: Request) {
     // A channel this deployment cannot send on goes by email instead, so a
     // reminder saved for WhatsApp or SMS before those are set up still
     // arrives rather than failing every morning.
-    const channel: DeliveryChannel = parsed.channel !== 'email' && !sendable[parsed.channel] ? 'email' : parsed.channel;
+    const phone = phones.get(reminder.user_id);
+    const needsPhone = parsed.channel === 'sms' || parsed.channel === 'whatsapp';
+    const unavailable = parsed.channel !== 'email' && !sendable[parsed.channel];
+    const channel: DeliveryChannel = unavailable || (needsPhone && !phone) ? 'email' : parsed.channel;
 
     if (!profile) {
       results.push({ id: reminder.id, status: 'failed', channel, error: 'Profile not found.' });
       continue;
     }
 
-    if (!profile.notify_project_reminders) {
+    if (profile.is_suspended || !profile.notify_project_reminders) {
       try {
         await markReminderSent(supabase, reminder.id);
-        results.push({ id: reminder.id, status: 'skipped', channel, error: 'User disabled project reminders.' });
+        results.push({ id: reminder.id, status: 'skipped', channel, error: 'Project reminders are disabled for this account.' });
       } catch (markError) {
         const markErrorMessage = markError instanceof Error ? markError.message : 'Failed to mark reminder as skipped.';
         results.push({ id: reminder.id, status: 'failed', channel, error: markErrorMessage });
@@ -325,12 +325,12 @@ export async function POST(request: Request) {
         await sendEmailReminder(profile.email, subject, body, reminder.project_id);
       }
 
-      if (channel === 'sms') {
-        await sendSms(reminderPhone(reminder.phone_number, profile.phone_number), `${subject}\n${body}`);
+      if (channel === 'sms' && phone) {
+        await sendSms(phone, `${subject}\n${body}`);
       }
 
-      if (channel === 'whatsapp') {
-        await sendWhatsApp(reminderPhone(reminder.phone_number, profile.phone_number), { title: subject, body });
+      if (channel === 'whatsapp' && phone) {
+        await sendWhatsApp(phone, { title: subject, body });
       }
 
       if (channel === 'telegram') {

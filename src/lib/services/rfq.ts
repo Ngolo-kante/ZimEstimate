@@ -13,7 +13,6 @@ import type {
   Supplier,
   Project,
 } from '@/lib/database.types';
-import { renderNotificationTemplate } from '@/lib/services/notifications';
 import { logger } from '@/lib/logger';
 
 // TYPE-001 FIX: Removed `as any` cast - use supabase directly with proper types
@@ -355,47 +354,15 @@ export async function createRfqRequest(options: {
     }
   }
 
-  const deliveryLogs = matches.flatMap((match) => {
+  const deliveryRequests = matches.flatMap((match) => {
     const userId = match.supplier.user_id;
-    if (!userId) return [];
-    const channels = channelsBySupplier.get(match.supplier.id) || [];
-    const requiredByLabel = requiredBy || 'N/A';
-    const projectName = (projectRow as { name?: string | null } | null)?.name || 'Project';
-    const templateData = {
-      rfqId,
-      projectName,
-      itemCount: itemPayload.length,
-      requiredBy: requiredByLabel,
-    };
-
-    return channels.map((channel) => {
-      const message = renderNotificationTemplate('rfq_received', channel, templateData);
-      return {
-        user_id: userId,
-        channel,
-        template_key: 'rfq_received',
-        payload: {
-          rfq_id: rfqId,
-          project_id: projectId,
-          supplier_id: match.supplier.id,
-          title: message.title,
-          body: message.body,
-          contact_email: match.supplier.contact_email,
-          contact_phone: match.supplier.contact_phone,
-        },
-      };
-    });
+    return userId ? (channelsBySupplier.get(match.supplier.id) || []).map((channel) => ({ user_id: userId, channel })) : [];
   });
 
-  // notification_deliveries only accepts rows the caller owns (auth.uid() =
-  // user_id), so the builder cannot write the supplier-addressed rows directly
-  // — the insert was rejected 403 and suppliers were never told the RFQ
-  // existed. The definer function checks RFQ edit rights, then writes only for
-  // suppliers actually invited to this RFQ.
-  if (deliveryLogs.length > 0) {
+  if (deliveryRequests.length > 0) {
     const { error: deliveryError } = await supabase.rpc('log_rfq_supplier_notifications', {
       p_rfq_id: rfqId,
-      p_rows: deliveryLogs,
+      p_rows: deliveryRequests,
     } as never);
     if (deliveryError) {
       logAsyncError('Log RFQ supplier notifications', deliveryError);
@@ -404,11 +371,6 @@ export async function createRfqRequest(options: {
 
   return { rfq: rfq as RfqRequest, recipients, matches, error: null };
 }
-
-/** Type labels for the estimate types quick projects cover — matches savedWork.ts. */
-const QUICK_TYPE_LABELS: Record<string, string> = {
-  solar: 'Solar', borehole: 'Borehole', septic: 'Septic', water: 'Water', fencing: 'Fencing', paving: 'Paving',
-};
 
 /**
  * The quick-estimate sibling of createRfqRequest.
@@ -439,18 +401,6 @@ export async function createRfqRequestForQuickBoq(options: {
   if (!user) {
     return { rfq: null, recipients: [], matches: [], error: new Error('Not authenticated') };
   }
-
-  const { data: quickBoqRow } = await supabase
-    .from('quick_boqs')
-    .select('project_type, answers')
-    .eq('id', quickBoqId)
-    .single();
-
-  const projectType = (quickBoqRow as { project_type?: string } | null)?.project_type;
-  const answers = (quickBoqRow as { answers?: Record<string, unknown> } | null)?.answers;
-  const estimateName =
-    (typeof answers?.project_name === 'string' && answers.project_name.trim()) ||
-    (projectType && QUICK_TYPE_LABELS[projectType] ? `${QUICK_TYPE_LABELS[projectType]} estimate` : 'Quick estimate');
 
   // No project row to read a location from, so this scores on
   // verification/rating/category alone rather than guessing at one.
@@ -561,42 +511,15 @@ export async function createRfqRequestForQuickBoq(options: {
     if (notifError) logAsyncError('Queue quick-BOQ RFQ notifications', notifError);
   }
 
-  const deliveryLogs = matches.flatMap((match) => {
+  const deliveryRequests = matches.flatMap((match) => {
     const userId = match.supplier.user_id;
-    if (!userId) return [];
-    const channels = channelsBySupplier.get(match.supplier.id) || [];
-    const templateData = {
-      rfqId,
-      projectName: estimateName,
-      itemCount: itemPayload.length,
-      requiredBy: requiredBy || 'N/A',
-    };
-    return channels.map((channel) => {
-      const message = renderNotificationTemplate('rfq_received', channel, templateData);
-      return {
-        user_id: userId,
-        channel,
-        template_key: 'rfq_received',
-        payload: {
-          rfq_id: rfqId,
-          quick_boq_id: quickBoqId,
-          supplier_id: match.supplier.id,
-          title: message.title,
-          body: message.body,
-          contact_email: match.supplier.contact_email,
-          contact_phone: match.supplier.contact_phone,
-        },
-      };
-    });
+    return userId ? (channelsBySupplier.get(match.supplier.id) || []).map((channel) => ({ user_id: userId, channel })) : [];
   });
 
-  // Same reason as the full-project path: notification_deliveries only
-  // accepts rows the caller owns, so a supplier-addressed row from the
-  // builder's own session is rejected 403 without this definer function.
-  if (deliveryLogs.length > 0) {
+  if (deliveryRequests.length > 0) {
     const { error: deliveryError } = await supabase.rpc('log_rfq_supplier_notifications', {
       p_rfq_id: rfqId,
-      p_rows: deliveryLogs,
+      p_rows: deliveryRequests,
     } as never);
     if (deliveryError) logAsyncError('Log quick-BOQ RFQ supplier notifications', deliveryError);
   }
@@ -780,71 +703,6 @@ export async function submitSupplierQuote(options: {
     logAsyncError('Update RFQ status to quoted', rfqUpdateError);
   }
 
-  try {
-    const { data: rfqRow } = await supabase
-      .from('rfq_requests')
-      .select('user_id, project_id, project:projects(name)')
-      .eq('id', rfqId)
-      .single();
-
-    const { data: supplierRow } = await supabase
-      .from('suppliers')
-      .select('name, contact_phone, contact_email')
-      .eq('id', supplierId)
-      .is('deleted_at', null)
-      .single();
-
-    const builderUserId = (rfqRow as { user_id?: string | null } | null)?.user_id;
-    if (builderUserId) {
-      const { data: builderPrefs } = await supabase
-        .from('profiles')
-        .select('notify_email, notify_whatsapp, notify_quote_updates, phone_number')
-        .eq('id', builderUserId)
-        .single();
-
-      const prefs = builderPrefs as Record<string, unknown> | null;
-      const allowUpdates = prefs?.notify_quote_updates ?? true;
-      const channels: Array<'email' | 'whatsapp'> = [];
-      if (allowUpdates && (prefs?.notify_email ?? true)) channels.push('email');
-      if (allowUpdates && (prefs?.notify_whatsapp ?? false) && prefs?.phone_number) channels.push('whatsapp');
-
-      const projectName = (rfqRow as { project?: { name?: string | null } } | null)?.project?.name || 'Project';
-      const templateData = {
-        rfqId,
-        projectName,
-        supplierName: (supplierRow as { name?: string | null } | null)?.name || 'Supplier',
-      };
-
-      const deliveryLogs = channels.map((channel) => {
-        const message = renderNotificationTemplate('quote_submitted', channel, templateData);
-        return {
-          user_id: builderUserId,
-          channel,
-          template_key: 'quote_submitted',
-          payload: {
-            rfq_id: rfqId,
-            project_id: (rfqRow as { project_id?: string | null } | null)?.project_id,
-            title: message.title,
-            body: message.body,
-            supplier_name: templateData.supplierName,
-            supplier_email: (supplierRow as { contact_email?: string | null } | null)?.contact_email,
-            supplier_phone: (supplierRow as { contact_phone?: string | null } | null)?.contact_phone,
-          },
-        };
-      });
-
-      // ERR-001 FIX: Add error handling for delivery logs insert
-      if (deliveryLogs.length > 0) {
-        const { error: deliveryInsertError } = await supabase.from('notification_deliveries').insert(deliveryLogs as never);
-        if (deliveryInsertError) {
-          logAsyncError('Insert quote notification delivery log', deliveryInsertError);
-        }
-      }
-    }
-  } catch (error) {
-    logAsyncError('Log quote notification', error);
-  }
-
   return { quote: quote as RfqQuote, error: null };
 }
 
@@ -882,78 +740,6 @@ export async function acceptRfqQuote(options: {
 
   if (rfqError) {
     return { error: new Error(rfqError.message) };
-  }
-
-  try {
-    const { data: quoteRow } = await supabase
-      .from('rfq_quotes')
-      .select('supplier_id')
-      .eq('id', quoteId)
-      .single();
-
-    const supplierId = (quoteRow as { supplier_id?: string | null } | null)?.supplier_id;
-    if (supplierId) {
-      const { data: supplierRow } = await supabase
-        .from('suppliers')
-        .select('name, user_id, contact_phone, contact_email')
-        .eq('id', supplierId)
-        .is('deleted_at', null)
-        .single();
-
-      const supplierUserId = (supplierRow as { user_id?: string | null } | null)?.user_id;
-      if (supplierUserId) {
-        const { data: supplierPrefs } = await supabase
-          .from('profiles')
-          .select('notify_email, notify_whatsapp, notify_quote_updates, phone_number')
-          .eq('id', supplierUserId)
-          .single();
-
-        const sPrefs = supplierPrefs as Record<string, unknown> | null;
-        const allowUpdates = sPrefs?.notify_quote_updates ?? true;
-        const channels: Array<'email' | 'whatsapp'> = [];
-        if (allowUpdates && (sPrefs?.notify_email ?? true)) channels.push('email');
-        if (allowUpdates && (sPrefs?.notify_whatsapp ?? false) && sPrefs?.phone_number) channels.push('whatsapp');
-
-        const { data: projectRow } = await supabase
-          .from('rfq_requests')
-          .select('project:projects(name)')
-          .eq('id', rfqId)
-          .single();
-
-        const projectName = (projectRow as { project?: { name?: string | null } } | null)?.project?.name || 'Project';
-        const templateData = {
-          rfqId,
-          projectName,
-        };
-
-        const deliveryLogs = channels.map((channel) => {
-          const message = renderNotificationTemplate('quote_accepted', channel, templateData);
-          return {
-            user_id: supplierUserId,
-            channel,
-            template_key: 'quote_accepted',
-            payload: {
-              rfq_id: rfqId,
-              title: message.title,
-              body: message.body,
-              supplier_name: (supplierRow as { name?: string | null } | null)?.name || 'Supplier',
-              supplier_email: (supplierRow as { contact_email?: string | null } | null)?.contact_email,
-              supplier_phone: (supplierRow as { contact_phone?: string | null } | null)?.contact_phone,
-            },
-          };
-        });
-
-        // ERR-001 FIX: Add error handling for delivery logs insert
-        if (deliveryLogs.length > 0) {
-          const { error: deliveryInsertError } = await supabase.from('notification_deliveries').insert(deliveryLogs as never);
-          if (deliveryInsertError) {
-            logAsyncError('Insert acceptance notification delivery log', deliveryInsertError);
-          }
-        }
-      }
-    }
-  } catch (error) {
-    logAsyncError('Log acceptance notification', error);
   }
 
   return { error: null };

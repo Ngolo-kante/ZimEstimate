@@ -1,9 +1,7 @@
 // ─── Send myself a test message ───────────────────────────────────────────────
 // POST /api/notifications/test { channel: 'email' | 'whatsapp' | 'sms' }
-// Sends one short message to the signed-in person's own address or number,
-// and reports exactly what the provider said if it fails —
-// the quickest way to know a channel works before relying on it for a
-// reminder. Each SMS and WhatsApp costs money, hence the tight limit.
+// Sends one short message to the signed-in person's email or verified phone.
+// Each SMS and WhatsApp costs money, hence the tight limit.
 
 import { NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/server/auth';
@@ -11,6 +9,7 @@ import { enforceCsrf, enforceRateLimit } from '@/lib/server/security';
 import { createServiceRoleClient } from '@/lib/supabase';
 import { sendEmail } from '@/lib/server/email';
 import { sendSms, sendWhatsApp } from '@/lib/server/messaging';
+import { getVerifiedNotificationPhones } from '@/lib/server/notificationPhones';
 
 const TITLE = 'ZimEstimate test message';
 const BODY = 'This is a test. Your project reminders will arrive here.';
@@ -29,25 +28,25 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Choose email, WhatsApp or SMS.' }, { status: 400 });
   }
 
-  const { data } = await createServiceRoleClient()
-    .from('profiles').select('email, phone_number').eq('id', auth.userId).single();
-  const profile = data as { email: string | null; phone_number: string | null } | null;
-
+  const db = createServiceRoleClient();
   try {
     if (channel === 'email') {
-      if (!profile?.email) throw new Error('No email address on your account.');
-      if (!(await sendEmail({ to: profile.email, subject: TITLE, html: `<p>${BODY}</p>`, text: BODY }))) {
+      const { data } = await db.from('profiles').select('email').eq('id', auth.userId).single();
+      const email = (data as { email: string | null } | null)?.email;
+      if (!email) return NextResponse.json({ sent: false, error: 'No email address on your account.' }, { status: 400 });
+      if (!(await sendEmail({ to: email, subject: TITLE, html: `<p>${BODY}</p>`, text: BODY }))) {
         throw new Error('The email could not be sent.');
       }
-    } else if (channel === 'sms') {
-      if (!profile?.phone_number) throw new Error('Add your phone number first.');
-      await sendSms(profile.phone_number, `${TITLE}: ${BODY}`);
     } else {
-      if (!profile?.phone_number) throw new Error('Add your phone number first.');
-      await sendWhatsApp(profile.phone_number, { title: TITLE, body: BODY });
+      const phones = await getVerifiedNotificationPhones(db, [auth.userId]);
+      const phone = phones.get(auth.userId);
+      if (!phone) return NextResponse.json({ sent: false, error: 'A verified account phone number is required.' }, { status: 400 });
+      if (channel === 'sms') await sendSms(phone, `${TITLE}: ${BODY}`);
+      else await sendWhatsApp(phone, { title: TITLE, body: BODY });
     }
     return NextResponse.json({ sent: true });
   } catch (error) {
-    return NextResponse.json({ sent: false, error: error instanceof Error ? error.message : 'Could not send.' }, { status: 502 });
+    console.error('Test notification failed', { channel, error: error instanceof Error ? error.name : 'Unknown' });
+    return NextResponse.json({ sent: false, error: 'Could not send the test message.' }, { status: 502 });
   }
 }

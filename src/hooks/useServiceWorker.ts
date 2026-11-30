@@ -9,7 +9,6 @@ interface UseServiceWorkerReturn {
     registration: ServiceWorkerRegistration | null;
     updateAvailable: boolean;
     update: () => Promise<void>;
-    cacheEstimate: (projectId: string, data: unknown) => void;
 }
 
 export function useServiceWorker(): UseServiceWorkerReturn {
@@ -89,16 +88,6 @@ export function useServiceWorker(): UseServiceWorkerReturn {
         }
     };
 
-    const cacheEstimate = (projectId: string, data: unknown) => {
-        if (navigator.serviceWorker.controller) {
-            navigator.serviceWorker.controller.postMessage({
-                type: 'CACHE_ESTIMATE',
-                projectId,
-                data,
-            });
-        }
-    };
-
     return {
         isSupported,
         isRegistered,
@@ -106,6 +95,5 @@ export function useServiceWorker(): UseServiceWorkerReturn {
         registration,
         updateAvailable,
         update,
-        cacheEstimate,
     };
 }

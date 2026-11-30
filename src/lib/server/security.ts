@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
+import { isIP } from 'node:net';
 import { createServiceRoleClient } from '@/lib/supabase';
 
 type RequestLike = Request;
@@ -53,16 +54,11 @@ function normalizeOrigin(value: string) {
 }
 
 export function getClientIp(req: RequestLike): string {
-  const headerValue = (name: string) => req.headers.get(name) || '';
-  const forwarded = headerValue('x-forwarded-for');
-  if (forwarded) {
-    return forwarded.split(',')[0]?.trim() || 'unknown';
-  }
-  return (
-    headerValue('x-real-ip') ||
-    headerValue('cf-connecting-ip') ||
-    'unknown'
-  );
+  // Vercel sets this at its edge, including when an upstream client supplies
+  // other forwarding headers. An untrusted header must never choose a bucket.
+  if (process.env.VERCEL !== '1') return 'unknown';
+  const address = req.headers.get('x-vercel-forwarded-for')?.trim() || '';
+  return isIP(address) ? address : 'unknown';
 }
 
 function computeRateLimit(key: string, options: RateLimitOptions): RateLimitResult {

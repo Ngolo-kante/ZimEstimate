@@ -17,6 +17,7 @@ import { supabase } from '@/lib/supabase';
 import {
   getUserSupplierProfile,
   getSupplierDocuments,
+  downloadSupplierDocument,
   uploadSupplierDocument,
   type SupplierDocumentType,
 } from '@/lib/services/suppliers';
@@ -152,10 +153,14 @@ export default function SupplierDocumentsPage() {
                       <StatusIcon size={13} /> {cfg.label}
                     </span>
                   )}
-                  {doc?.file_url && (
-                    <a className="icon-btn" href={doc.file_url} target="_blank" rel="noopener noreferrer" title="Download">
+                  {doc && (
+                    <button type="button" className="icon-btn" title="Download" aria-label="Download document" onClick={async () => {
+                      const url = await downloadSupplierDocument(doc);
+                      if (url) window.location.assign(url);
+                      else setError('The document could not be downloaded.');
+                    }}>
                       <Download size={14} />
-                    </a>
+                    </button>
                   )}
                   <button
                     className="upload-btn"

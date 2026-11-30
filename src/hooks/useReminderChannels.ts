@@ -7,6 +7,7 @@
 // offered one that would silently never arrive.
 
 import { useEffect, useState } from 'react';
+import { useAuth } from '@/components/providers/AuthProvider';
 import type { NotificationChannel } from '@/components/ui/BudgetPlanner';
 
 const ORDER: NotificationChannel[] = ['email', 'whatsapp', 'sms'];
@@ -29,12 +30,13 @@ function load(): Promise<NotificationChannel[]> {
   return inflight;
 }
 
-export function useReminderChannels(): NotificationChannel[] {
+export function useReminderChannels({ showUnverified = false } = {}): NotificationChannel[] {
+  const { user } = useAuth();
   const [channels, setChannels] = useState<NotificationChannel[]>(cached ?? EMAIL_ONLY);
   useEffect(() => {
     let active = true;
     void load().then((list) => { if (active) setChannels(list); });
     return () => { active = false; };
   }, []);
-  return channels;
+  return showUnverified || (user?.phone && user.phone_confirmed_at) ? channels : EMAIL_ONLY;
 }

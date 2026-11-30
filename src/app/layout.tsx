@@ -4,7 +4,6 @@ import localFont from "next/font/local";
 // but only Geist was ever loaded, so --font-heading fell back to system sans
 // across the whole app. Loading them makes the type system real.
 import { Sora, Instrument_Sans, IBM_Plex_Mono } from "next/font/google";
-import { Analytics } from "@vercel/analytics/react";
 import { ServiceWorkerProvider } from "@/components/providers/ServiceWorkerProvider";
 import { AuthProvider } from "@/components/providers/AuthProvider";
 import { CurrencyProvider } from "@/components/ui/CurrencyToggle";
@@ -146,7 +145,6 @@ export default function RootLayout({
                 <CurrencyProvider>
                   <ToastProvider>
                     {children}
-                    <Analytics />
                   </ToastProvider>
                 </CurrencyProvider>
               </ServiceWorkerProvider>

@@ -16,6 +16,7 @@ import type { NotificationDelivery } from '@/lib/database.types';
 import { sendEmail, escapeHtml } from '@/lib/server/email';
 import { getSiteUrl } from '@/lib/siteUrl';
 import { sendWhatsApp } from '@/lib/server/messaging';
+import { getVerifiedNotificationPhones } from '@/lib/server/notificationPhones';
 
 export interface NotificationDispatchResult {
   processed: number;
@@ -24,21 +25,11 @@ export interface NotificationDispatchResult {
   results: Array<{ id: string; status: 'sent' | 'failed'; error?: string }>;
 }
 
-/**
- * WhatsApp to the number on the recipient's profile. A supplier told about a
- * quote request may have only the business number from their listing, which
- * the RFQ flow puts in the payload; that is used when the profile has none.
- */
 async function sendWhatsAppDelivery(supabase: SupabaseClient, delivery: NotificationDelivery): Promise<void> {
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('phone_number')
-    .eq('id', delivery.user_id)
-    .single();
+  const phones = await getVerifiedNotificationPhones(supabase, [delivery.user_id]);
+  const phone = phones.get(delivery.user_id);
+  if (!phone) throw new Error('No verified phone number for this user');
   const payload = (delivery.payload || {}) as Record<string, unknown>;
-  const phone = (profile as { phone_number?: string | null } | null)?.phone_number
-    || (typeof payload.contact_phone === 'string' ? payload.contact_phone : '');
-  if (!phone) throw new Error('No phone number on file for this user');
   await sendWhatsApp(phone, {
     title: typeof payload.title === 'string' ? payload.title : 'ZimEstimate',
     body: typeof payload.body === 'string' ? payload.body : String(payload.message ?? ''),
@@ -63,6 +54,7 @@ async function sendEmailDelivery(
     .from('profiles')
     .select('email')
     .eq('id', delivery.user_id)
+    .eq('is_suspended', false)
     .single();
 
   const email = (profile as { email?: string | null } | null)?.email;
@@ -132,14 +124,24 @@ export async function dispatchQueuedNotifications(
     // No email provider here (local development, a preview without the key):
     // leave the row queued for an environment that can send it. Marking it
     // failed would lose a real person's email, since both share one database.
-    if (!mock && delivery.channel === 'email' && !process.env.RESEND_API_KEY) {
+    if (mock || (delivery.channel === 'email' && !process.env.RESEND_API_KEY)) {
       continue;
     }
+    // A browser flush and the scheduled sweep can read the same row. Only
+    // the worker that changes its status may hand it to a provider.
+    const { data: claimed, error: claimError } = await supabase
+      .from('notification_deliveries')
+      .update({ status: 'processing' })
+      .eq('id', delivery.id)
+      .eq('status', 'queued')
+      .select('id')
+      .maybeSingle();
+    if (claimError) throw new Error(claimError.message);
+    if (!claimed) continue;
+
+    let finalStatus: { status: 'sent'; sent_at: string } | { status: 'failed'; last_error: string };
     try {
-      if (mock) {
-        // Deliberately still writes the status through, so a dry run proves the
-        // whole path including the write-back rather than just the send.
-      } else if (delivery.channel === 'whatsapp') {
+      if (delivery.channel === 'whatsapp') {
         await sendWhatsAppDelivery(supabase, delivery);
       } else if (delivery.channel === 'email') {
         await sendEmailDelivery(supabase, delivery);
@@ -147,19 +149,19 @@ export async function dispatchQueuedNotifications(
         throw new Error('Channel not configured');
       }
 
-      await supabase
-        .from('notification_deliveries')
-        .update({ status: 'sent', sent_at: new Date().toISOString() })
-        .eq('id', delivery.id);
+      finalStatus = { status: 'sent', sent_at: new Date().toISOString() };
       results.push({ id: delivery.id, status: 'sent' });
     } catch (dispatchError) {
       const message = dispatchError instanceof Error ? dispatchError.message : 'Dispatch failed';
-      await supabase
-        .from('notification_deliveries')
-        .update({ status: 'failed', last_error: message })
-        .eq('id', delivery.id);
+      finalStatus = { status: 'failed', last_error: message };
       results.push({ id: delivery.id, status: 'failed', error: message });
     }
+    const { error: updateError } = await supabase
+      .from('notification_deliveries')
+      .update(finalStatus)
+      .eq('id', delivery.id)
+      .eq('status', 'processing');
+    if (updateError) throw new Error(updateError.message);
   }
 
   return {

@@ -168,7 +168,7 @@ export async function preparePlanImage(input: ArrayBuffer | Buffer): Promise<Pre
   const steps: string[] = [];
   // Camera orientation applied and transparency on white: the "source" the
   // person sees, and every later position is relative to it.
-  const { data: base, info } = await sharp(Buffer.from(input as ArrayBuffer))
+  const { data: base, info } = await sharp(Buffer.from(input as ArrayBuffer), { limitInputPixels: 48_000_000 })
     .rotate()
     .flatten({ background: '#ffffff' })
     .png({ compressionLevel: 1 })

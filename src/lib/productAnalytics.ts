@@ -93,7 +93,7 @@ export function capturePageView(pathname: string): void {
   if (!initialized) return;
 
   const pageProperties = {
-    path: pathname,
+    path: analyticsPathname(pathname),
     landing_page: getFirstLandingPage(),
   };
 
@@ -145,7 +145,7 @@ export function getBudgetBand(value: number): string {
 
 function getFirstLandingPage(): string {
   if (typeof window === 'undefined') return '';
-  firstLandingPage ??= window.location.pathname;
+  firstLandingPage ??= analyticsPathname(window.location.pathname);
   return firstLandingPage;
 }
 
@@ -171,6 +171,20 @@ function registerAcquisitionContext(): void {
   });
 }
 
+function analyticsPathname(pathname: string): string {
+  return pathname.replace(/^\/estimate\/[^/]+(?=\/|$)/, '/estimate/[shared]');
+}
+
+export function sanitizeAnalyticsUrl(value: string): string {
+  try {
+    const parsed = new URL(value, window.location.origin);
+    const pathname = analyticsPathname(parsed.pathname);
+    return value.startsWith('/') && !value.startsWith('//') ? pathname : `${parsed.origin}${pathname}`;
+  } catch {
+    return analyticsPathname(value.split(/[?#]/)[0]);
+  }
+}
+
 function sanitizeUrlProperties<T extends Record<string, unknown>>(properties: T): T {
   const sanitized = { ...properties };
 
@@ -180,16 +194,8 @@ function sanitizeUrlProperties<T extends Record<string, unknown>>(properties: T)
       continue;
     }
     if (typeof value !== 'string') continue;
-    if (!key.toLowerCase().includes('url') && !key.toLowerCase().includes('referrer')) continue;
-
-    try {
-      const parsed = new URL(value, window.location.origin);
-      sanitized[key as keyof T] = (value.startsWith('/') && !value.startsWith('//')
-        ? parsed.pathname
-        : `${parsed.origin}${parsed.pathname}`) as T[keyof T];
-    } catch {
-      sanitized[key as keyof T] = value.split(/[?#]/)[0] as T[keyof T];
-    }
+    if (!/url|referrer|pathname|(^|_)path$|landing_page$/i.test(key)) continue;
+    sanitized[key as keyof T] = sanitizeAnalyticsUrl(value) as T[keyof T];
   }
 
   return sanitized;

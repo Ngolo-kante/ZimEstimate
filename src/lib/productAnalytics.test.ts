@@ -93,6 +93,19 @@ describe('anonymous product analytics', () => {
     });
   });
 
+  it('redacts estimate tokens from landing pages and analytics URL fields', () => {
+    browser.location = new URL('https://example.test/estimate/private-id');
+    analytics.capturePageView('/estimate/private-id');
+    expect(posthog.capture).toHaveBeenCalledWith('$pageview', {
+      path: '/estimate/[shared]', landing_page: '/estimate/[shared]',
+    });
+    expect(analytics.sanitizeAnalyticsUrl('https://example.test/estimate/private-id?email=private'))
+      .toBe('https://example.test/estimate/[shared]');
+    const beforeSend = posthog.init.mock.calls[0][1].before_send;
+    expect(beforeSend({ properties: { $pathname: '/estimate/private-id' } }).properties)
+      .toEqual({ $pathname: '/estimate/[shared]' });
+  });
+
   it('counts a shared-link arrival once per tab lifecycle', () => {
     analytics.recordSharedLinkArrival('solar');
     analytics.recordSharedLinkArrival('solar');

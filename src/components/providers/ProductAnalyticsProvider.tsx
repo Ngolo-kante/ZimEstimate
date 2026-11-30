@@ -2,7 +2,8 @@
 
 import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
-import { capturePageView } from '@/lib/productAnalytics';
+import { Analytics } from '@vercel/analytics/react';
+import { capturePageView, sanitizeAnalyticsUrl } from '@/lib/productAnalytics';
 
 export default function ProductAnalyticsProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -11,5 +12,5 @@ export default function ProductAnalyticsProvider({ children }: { children: React
     capturePageView(pathname);
   }, [pathname]);
 
-  return children;
+  return <>{children}<Analytics beforeSend={(event) => ({ ...event, url: sanitizeAnalyticsUrl(event.url) })} /></>;
 }

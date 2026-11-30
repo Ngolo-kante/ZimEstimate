@@ -101,6 +101,8 @@ export async function POST(request: Request) {
       .from('contractors')
       .select('user_id, company_name')
       .eq('id', contractorId)
+      .eq('is_listed', true)
+      .is('deleted_at', null)
       .maybeSingle();
     const row = data as { user_id?: string | null; company_name?: string | null } | null;
     if (!row) {
@@ -113,6 +115,7 @@ export async function POST(request: Request) {
       .from('suppliers')
       .select('user_id, name')
       .eq('id', supplierId)
+      .is('deleted_at', null)
       .maybeSingle();
     const row = data as { user_id?: string | null; name?: string | null } | null;
     if (!row) {

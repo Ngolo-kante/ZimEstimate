@@ -576,7 +576,7 @@ function SettingsContent() {
                                     </div>
                                 </div>
 
-                                <ReminderChannels phoneNumber={profile?.phone_number || ''} />
+                                <ReminderChannels />
 
                                 {whatsappAvailable && notifyWhatsapp && !phoneNumber && (
                                     <div className="notice warning">

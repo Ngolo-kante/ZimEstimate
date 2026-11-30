@@ -2,7 +2,6 @@ import { supabase } from '@/lib/supabase';
 import { logger } from '@/lib/logger';
 import type {
   NotificationDelivery,
-  NotificationDeliveryInsert,
   PushSubscriptionInsert,
   Profile,
 } from '@/lib/database.types';
@@ -306,25 +305,6 @@ export async function getNotificationDeliveries(
   }
 
   return { deliveries: (data || []) as NotificationDelivery[], error: null };
-}
-
-/** Queue a delivery record for a notification. */
-export async function queueNotificationDelivery(
-  payload: NotificationDeliveryInsert
-): Promise<{ delivery: NotificationDelivery | null; error: Error | null }> {
-  const { data, error } = await supabase
-    .from('notification_deliveries')
-    .insert(payload as never)
-    .select('*')
-    .single();
-
-  if (error) {
-    // ERR-002 FIX: Log error for debugging rather than silent failure
-    logger.error('Notifications: failed to queue delivery', { error });
-    return { delivery: null, error: new Error(error.message) };
-  }
-
-  return { delivery: data as NotificationDelivery, error: null };
 }
 
 /** Fetch notification preferences for a user. */

@@ -6,7 +6,6 @@ import { logger } from '@/lib/logger';
 import { mapSupabaseError } from '@/lib/services/supabase-helpers';
 import type {
   ContactRequest,
-  ContactRequestInsert,
   ContactRequestStatus,
 } from '@/lib/database.types';
 
@@ -108,23 +107,6 @@ export async function updateContactRequestStatus(
   }
 
   return { success: true };
-}
-
-export async function createContactRequest(
-  data: ContactRequestInsert
-): Promise<{ success: boolean; request?: ContactRequest; error?: string }> {
-  const { data: request, error } = await supabase
-    .from('contact_requests')
-    .insert(data as never)
-    .select()
-    .single();
-
-  if (error) {
-    logger.error('leads: failed to create contact request', { error });
-    return { success: false, error: mapSupabaseError(error)?.message };
-  }
-
-  return { success: true, request: request as unknown as ContactRequest };
 }
 
 export async function getLeadsSummary(supplierId: string): Promise<LeadsSummary> {

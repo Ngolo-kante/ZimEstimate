@@ -17,6 +17,7 @@ import type { DetectedRoom, VisionAnalysisResult } from '@/lib/vision/types';
 import { enforceCsrf, enforceRateLimit } from '@/lib/server/security';
 import { keepPlanSample } from '@/lib/server/planSamples';
 import { planFingerprint, recallPlanReading, rememberPlanReading, worthRemembering } from '@/lib/server/planReadings';
+import { documentMatchesType, InvalidDocumentForm, MAX_DOCUMENT_BYTES, readDocumentForm } from '@/lib/server/documentUpload';
 
 /* The readers share a 52-second deadline (lib/ai/planReaders.ts); this is
    that plus the upload. Without it the platform default decided, and a user
@@ -85,31 +86,28 @@ export async function POST(request: NextRequest) {
     const csrf = enforceCsrf(request);
     if (csrf) return csrf;
 
-    // Parse multipart form data
-    const formData = await request.formData();
-    const file = formData.get('file') as File | null;
-
-    if (!file) return failed('No file provided', 'unreadable', { status: 400 });
-
-    // Validate file type
-    const validTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'application/pdf'];
-    if (!validTypes.includes(file.type)) {
-      return failed('Invalid file type. Please upload PNG, JPG, or PDF.', 'unreadable', { status: 400 });
+    const formData = await readDocumentForm(request, 20 * 1024 * 1024);
+    const file = formData.get('file');
+    if (!(file instanceof File) || file.size === 0) return failed('No file provided', 'unreadable', { status: 400 });
+    if (file.size > MAX_DOCUMENT_BYTES) {
+      return failed('File too large. Maximum size is 10MB.', 'too_large', { status: 413 });
     }
-
-    // Validate file size (max 10MB)
-    if (file.size > 10 * 1024 * 1024) {
-      return failed('File too large. Maximum size is 10MB.', 'too_large', { status: 400 });
-    }
-
-    // Convert file to base64
     const arrayBuffer = await file.arrayBuffer();
+    if (!documentMatchesType(arrayBuffer, file.type)) {
+      return failed('Invalid file type. Please upload PNG, JPG, WEBP or PDF.', 'unreadable', { status: 400 });
+    }
     upload = { bytes: arrayBuffer, mimeType: file.type };
+    const isPdf = file.type === 'application/pdf';
+    const copyPart = formData.get('readingCopy');
+    const copyBytes = isPdf && copyPart instanceof File && copyPart.size > 0 && copyPart.size < 8 * 1024 * 1024
+      ? await copyPart.arrayBuffer()
+      : null;
+    const pdfTextPart = formData.get('pdfPlainText');
+    const sentText = isPdf && typeof pdfTextPart === 'string' ? pdfTextPart.slice(0, 30_000) : '';
+    const pdfWords = isPdf ? parsePdfWords(formData.get('pdfText')) : null;
 
-    // The same file gives the same answer: a reading already made of these
-    // bytes is given again, unless the person asked for a new one
-    // (planReadings.ts).
-    const fingerprint = planFingerprint(arrayBuffer);
+    // The cache includes the uploaded file and every supplied reading aid.
+    const fingerprint = planFingerprint(arrayBuffer, file.type, sentText, pdfWords, copyBytes);
     if (formData.get('fresh') !== '1') {
       const remembered = await recallPlanReading(fingerprint);
       if (remembered) {
@@ -120,14 +118,12 @@ export async function POST(request: NextRequest) {
     }
 
     const base64 = Buffer.from(arrayBuffer).toString('base64');
-    const isPdf = file.type === 'application/pdf';
 
     // An image copy for the readers that cannot take a PDF: made here from an
     // uploaded image, or sent by the browser, which renders a PDF's first page.
-    const sentCopy = formData.get('readingCopy');
     let copy: ReadingCopy | null = null;
     if (!isPdf) copy = await makeReadingCopy(arrayBuffer);
-    else if (sentCopy instanceof File && sentCopy.size > 0 && sentCopy.size < 8 * 1024 * 1024) copy = await makeReadingCopy(await sentCopy.arrayBuffer());
+    else if (copyBytes && documentMatchesType(copyBytes, 'image/jpeg')) copy = await makeReadingCopy(copyBytes);
 
     if (copy?.steps.length) console.info('Plan image prepared', { steps: copy.steps });
     // A cropped or straightened copy is what every reader reads, the main one
@@ -135,15 +131,10 @@ export async function POST(request: NextRequest) {
     const transform = copy && !isIdentity(copy.transform) ? copy.transform : null;
     const mainReadsCopy = !isPdf && transform !== null;
 
-    // A PDF's own words, sent by the browser: exact, and no reading needed.
-    const pdfWords = isPdf ? parsePdfWords(formData.get('pdfText')) : null;
-
     // Another sheet of the drawing set (septic tank, columns, elevations):
     // say so now rather than after the readers' 52 seconds.
     // The sheet's whole text when the browser sent it; else its placed words.
-    const sentText = formData.get('pdfPlainText');
-    const pdfText = !isPdf ? ''
-      : typeof sentText === 'string' && sentText.trim() ? sentText.slice(0, 30_000)
+    const pdfText = sentText.trim() ? sentText
       : pdfWords ? pdfWords.words.map((word) => word.text).join(' ') : '';
     const wrongSheet = pdfText ? notAFloorPlan(pdfText) : null;
     if (wrongSheet) {
@@ -286,8 +277,11 @@ export async function POST(request: NextRequest) {
       data,
     });
   } catch (error) {
+    if (error instanceof InvalidDocumentForm) {
+      return failed(error.message, error.status === 413 ? 'too_large' : 'unreadable', { status: error.status });
+    }
     console.error('Vision analysis error:', error);
-    const message = error instanceof Error ? error.message : 'Analysis failed. Please try again.';
+    const message = error instanceof PlanReadError ? error.message : 'Analysis failed. Please try again.';
     // The reader's own classification; anything else is a plain failure.
     const code: PlanFailureCode = error instanceof PlanReadError ? error.code : 'unreadable';
     if (upload) {

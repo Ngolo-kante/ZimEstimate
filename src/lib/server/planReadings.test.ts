@@ -15,9 +15,12 @@ const daysAgo = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 *
 describe('remembering a plan reading', () => {
   it('gives the same fingerprint for the same bytes, and another for other bytes', () => {
     const bytes = (text: string) => new TextEncoder().encode(text).buffer as ArrayBuffer;
-    expect(planFingerprint(bytes('plan'))).toBe(planFingerprint(bytes('plan')));
-    expect(planFingerprint(bytes('plan'))).not.toBe(planFingerprint(bytes('plan2')));
-    expect(planFingerprint(bytes('plan'))).toMatch(/^[0-9a-f]{64}$/);
+    const fingerprint = planFingerprint(bytes('plan'), 'application/pdf');
+    expect(fingerprint).toBe(planFingerprint(bytes('plan'), 'application/pdf'));
+    expect(fingerprint).not.toBe(planFingerprint(bytes('plan2'), 'application/pdf'));
+    expect(fingerprint).not.toBe(planFingerprint(bytes('plan'), 'application/pdf', 'different labels'));
+    expect(fingerprint).not.toBe(planFingerprint(bytes('plan'), 'application/pdf', '', null, bytes('page image')));
+    expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it('gives a kept reading again while it is within its time', () => {

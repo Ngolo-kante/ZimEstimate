@@ -185,7 +185,6 @@ Created during this audit, in production:
   owned by `builder@zimestimate.test`, with 23 BOQ items copied from an existing
   project.
 - Two RFQs against it, one notification-queue row, one delivery-log row.
-- `builder@zimestimate.test` password was changed to `ZimTest2026!reset` while
-  verifying the password-reset flow.
+- The test builder account was used to verify the project workflow.
 
 None of it is visible to real users, but it should be removed before launch.
