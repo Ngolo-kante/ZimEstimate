@@ -3,169 +3,161 @@
 }
 
 .header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 18px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--pw-line-d8e0eb);
-}
-
-.header > div {
+  margin-bottom: 16px;
   max-width: 660px;
 }
 
-.header > div > span {
-  color: var(--pw-ink-1d5fbf);
-  font-size: 0.7rem;
-  font-weight: 800;
-  text-transform: uppercase;
-}
-
 .header h2 {
-  margin: 7px 0 0;
+  margin: 0;
   color: var(--pw-ink-0f172a);
   font-family: var(--font-heading);
   font-size: 1.55rem;
   font-weight: 800;
   letter-spacing: 0;
+  text-wrap: balance;
 }
 
 .header p {
-  margin: 7px 0 0;
+  margin: 6px 0 0;
   color: var(--pw-ink-64748b);
   font-size: 0.8rem;
   line-height: 1.5;
 }
 
-.tabs {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 4px;
-  padding: 4px;
-  background: var(--pw-fill-eef2f7);
-  border-radius: 7px;
-}
-
-.tabs button {
-  min-height: 36px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
-  color: var(--pw-ink-64748b);
-  background: transparent;
-  border: 0;
-  border-radius: 5px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.tabs button[aria-pressed='true'] {
-  color: white;
-  background: #0b1f3b;
-  box-shadow: 0 2px 5px rgba(11, 31, 59, 0.16);
+.source {
+  white-space: nowrap;
 }
 
 .content {
   min-width: 0;
 }
 
-.secondaryPanel {
-  display: grid;
-  gap: 14px;
+/* Secondary material, closed by default, after the BOQ. */
+.more {
+  margin-top: 32px;
 }
 
-.documents {
-  min-height: 230px;
-  padding: 24px;
+.more > h3 {
+  margin: 0 0 10px;
+  color: var(--pw-ink-0f172a);
+  font-family: var(--font-heading);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.disclosure {
   background: var(--pw-fill-ffffff);
   border: 1px solid var(--pw-line-d8e0eb);
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
-.documents h3 {
-  margin: 0;
-  font-size: 0.95rem;
+.disclosure + .disclosure {
+  margin-top: 8px;
 }
 
-.documents p {
-  margin: 6px 0 0;
-  color: var(--pw-ink-64748b);
-  font-size: 0.78rem;
-}
-
-.documents > label {
-  min-height: 42px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 20px;
-  padding: 9px 13px;
-  color: var(--pw-ink-0b1f3b);
-  background: var(--pw-fill-f8fafc);
-  border: 1px solid var(--pw-line-cbd5e1);
-  border-radius: 6px;
-  font-size: 0.78rem;
-  font-weight: 750;
-  cursor: pointer;
-}
-
-.documentRow {
+.disclosure summary {
+  min-height: 56px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 14px;
-  padding: 10px 12px;
-  background: var(--pw-fill-eef4ff);
-  border: 1px solid var(--pw-line-bfd3ef);
-  border-radius: 6px;
-  font-size: 0.76rem;
+  padding: 12px 16px;
+  color: var(--pw-ink-64748b);
+  list-style: none;
+  cursor: pointer;
+  border-radius: 10px;
 }
 
-.documentRow button {
+.disclosure summary::-webkit-details-marker {
+  display: none;
+}
+
+.disclosure summary:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.disclosure summary > span {
   display: flex;
-  padding: 5px;
-  color: var(--pw-ink-b42318);
-  background: var(--pw-fill-ffffff);
-  border: 1px solid var(--pw-line-d8e0eb);
-  border-radius: 5px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
-@media (max-width: 760px) {
-  .header {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .tabs {
-    width: 100%;
-    padding: 3px;
-    overflow-x: auto;
-  }
-
-  .tabs button {
-    flex: 1 1 0;
-    justify-content: center;
-    gap: 3px;
-    padding-inline: 4px;
-    font-size: 0.62rem;
-    white-space: nowrap;
-  }
-
-  .tabs button svg {
-    width: 14px;
-    height: 14px;
-  }
+.disclosure summary strong {
+  color: var(--pw-ink-0f172a);
+  font-size: 0.9rem;
+  font-weight: 700;
 }
 
-/* On the navy phone page (owner, 22 Nov): the review header sits on navy. */
+.disclosure summary > span > span {
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.disclosure summary > svg {
+  flex: 0 0 auto;
+  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.disclosure[open] summary > svg {
+  transform: rotate(180deg);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .disclosure summary:hover strong { color: var(--color-accent); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .disclosure summary > svg { transition: none; }
+}
+
+.panel {
+  display: grid;
+  gap: 20px;
+  padding: 4px 16px 16px;
+  /* Dark ink for anything inside that sets no colour of its own (the
+     certificate status select did not): on the navy phone page it inherited
+     the page's white text and rendered white on white. */
+  color: var(--pw-ink-0f172a);
+  border-top: 1px solid var(--pw-line-d8e0eb);
+}
+
+/* The checklist and certificate tracker draw their own card. Inside this
+   section that made a card in a card, so their frame is dropped here. */
+.panel > section {
+  padding: 12px 0 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+.documents {
+  padding-top: 12px;
+}
+
+.documents h4 {
+  margin: 0;
+  color: var(--pw-ink-0f172a);
+  font-size: 0.9rem;
+}
+
+.documents p {
+  margin: 6px 0 14px;
+  color: var(--pw-ink-64748b);
+  font-size: 0.78rem;
+}
+
+/* On the navy phone page (owner, 22 Nov): the review header and the
+   "Before you build" heading sit on navy; the cards stay light. */
 @media (max-width: 640px) {
-  :global(.mobile-navy) .header > div > span { color: var(--color-gold-on-navy); }
-  :global(.mobile-navy) .header h2 { color: var(--pw-ink-f1f5fc); }
+  .header h2 { font-size: 1.35rem; }
+  /* The description restates the buttons right under it. On a phone those
+     lines are what pushed Share and Download below the fold of a 667px
+     screen, so the action bar speaks for itself here. The source label
+     ("Created manually", "Generated from floor plan") stays. */
+  .description { display: none; }
+  :global(.mobile-navy) .header h2,
+  :global(.mobile-navy) .more > h3 { color: var(--pw-ink-f1f5fc); }
   :global(.mobile-navy) .header p { color: var(--color-muted-on-navy); }
 }

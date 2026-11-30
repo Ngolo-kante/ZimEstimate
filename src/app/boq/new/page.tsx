@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AnimatePresence } from 'framer-motion';
-import { FloppyDisk, X, CircleNotch, CaretLeft, CaretRight, Check, ShareNetwork, FileArrowDown } from '@phosphor-icons/react';
+import { FloppyDisk, X, CircleNotch, CaretLeft, CaretRight } from '@phosphor-icons/react';
 import MainLayout from '@/components/layout/MainLayout';
 import { useAuth } from '@/components/providers/AuthProvider';
 import SavingOverlay from '@/components/ui/SavingOverlay';
@@ -13,6 +13,7 @@ import { useBoqWizardStore, BOQ_MILESTONE_IDS, DEFAULT_ROOM_INPUTS, type BoqMile
 import LiveEstimatorLayout from './components/LiveEstimatorLayout';
 import LiveEstimatePanel from './components/LiveEstimatePanel';
 import ReviewTabs from './components/ReviewTabs';
+import ReviewActions from '@/components/boq/ReviewActions';
 import ExtrasSection from './components/sections/ExtrasSection';
 import ProjectTypeSection from './components/sections/ProjectTypeSection';
 import ProjectLocationSection from './components/sections/ProjectLocationSection';
@@ -997,7 +998,22 @@ function BoqNewPageContent() {
                             onEditStages={() => { setCurrentStep(0); scrollStepIntoView(); }}
                           />
                         )}
-                        <ReviewTabs projectId={project?.id} isSaving={isSaving} onSave={() => { if (!requirePlanReview()) return; if (!isAuthenticated) setShowSavePrompt(true); else void runSave(false); }} />
+                        <ReviewTabs
+                          projectId={project?.id}
+                          isSaving={isSaving}
+                          onSave={() => { if (!requirePlanReview()) return; if (!isAuthenticated) setShowSavePrompt(true); else void runSave(false); }}
+                          actions={(
+                            <ReviewActions
+                              totalUsd={reviewBoq.usd}
+                              itemCount={reviewBoq.items.length}
+                              isSaving={isSaving}
+                              signedIn={isAuthenticated}
+                              onSave={() => void handleSave()}
+                              onShare={() => void handleShareEstimate()}
+                              onDownload={() => void handleDownloadPdf()}
+                            />
+                          )}
+                        />
                       </>
                     )}
                   </div>
@@ -1027,7 +1043,11 @@ function BoqNewPageContent() {
                   <CaretLeft size={16} /> <span className="hidden sm:inline">Back</span>
                 </button>
 
-                {currentStep < WIZARD_STEPS.length - 1 ? (
+                {/* The review step's Save / Share / Download live in the action
+                    bar at the top of the estimate (ReviewActions), so the footer
+                    there only carries Back. A second copy down here was the
+                    "two Save buttons on one screen" complaint again. */}
+                {currentStep < WIZARD_STEPS.length - 1 && (
                   <button
                     type="button"
                     onClick={handleNextStep}
@@ -1035,29 +1055,6 @@ function BoqNewPageContent() {
                   >
                     Continue <CaretRight size={16} />
                   </button>
-                ) : (
-                  /* Save Project / Share / Download BOQ, in that order — the
-                     same row the budget estimator tabs use, so the actions do
-                     not change shape between one part of the app and another.
-                     Share and the PDF work signed out; only Save needs an
-                     account, because only Save needs somewhere to put it. */
-                  /* On a phone the labels are hidden and the icons carry the
-                     row. Four words across a 360px screen wrapped onto three
-                     lines, which pushed the actions below the fold on the one
-                     screen where they matter most. Save keeps its word at every
-                     width — it is the action people are looking for, and an
-                     unlabelled tick is a guess. */
-                  <div className="flex items-center justify-end gap-2 min-w-0">
-                    <button type="button" onClick={handleSave} className="wiz-btn-primary shrink-0">
-                      {isSaving ? <><CircleNotch weight="bold" className="animate-spin motion-reduce:animate-none" /> Saving</> : <><Check weight="bold" size={16} /> Save<span className="hidden sm:inline">&nbsp;Project</span></>}
-                    </button>
-                    <button type="button" onClick={handleShareEstimate} aria-label="Share estimate" title="Share" className="wiz-btn-secondary shrink-0">
-                      <ShareNetwork size={16} weight="bold" /> <span className="hidden sm:inline">Share</span>
-                    </button>
-                    <button type="button" onClick={handleDownloadPdf} aria-label="Download BOQ as PDF" title="Download BOQ" className="wiz-btn-secondary shrink-0">
-                      <FileArrowDown size={16} weight="bold" /> <span className="hidden sm:inline">Download BOQ</span>
-                    </button>
-                  </div>
                 )}
               </div>
             </div>
