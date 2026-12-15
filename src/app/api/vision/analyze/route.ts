@@ -9,6 +9,7 @@ import { makeReadingCopy, type ReadingCopy } from '@/lib/vision/readingCopy';
 import { readPlanWords } from '@/lib/vision/ocrPlan';
 import { isIdentity, toSourceBox, toSourcePoint, type PlanTransform } from '@/lib/vision/planImage';
 import { parsePdfWords } from '@/lib/vision/pdfWords';
+import { withChainSizesFromPdf } from '@/lib/vision/dimensionChains';
 import { areasFromWords, roomsFromWords, type LabelledArea, type LabelledRoom } from '@/lib/vision/roomLabels';
 import { summariseSecondReading, withPrintedSizes, type PrintedSizes } from '@/lib/vision/planCheck';
 import { failureStatus, type PlanFailureCode, type PlanPartial, type WrongSheet } from '@/lib/vision/planFailure';
@@ -233,6 +234,17 @@ export async function POST(request: NextRequest) {
       if (fitted.applied > 0) {
         console.info('Printed sizes applied', { rooms: fitted.applied });
         result = withRooms(result, fitted.rooms);
+      }
+    }
+
+    // Most drawings print no size beside a room, only dimension chains along
+    // the walls. In a PDF's own text those give the exact figure for each side
+    // the reader nearly had right (dimensionChains.ts).
+    if (result.source !== 'labels' && pdfWords?.dimensions?.length) {
+      const chained = withChainSizesFromPdf(result.rooms, pdfWords);
+      if (chained.applied > 0) {
+        console.info('Sizes from dimension chains', { rooms: chained.applied });
+        result = withRooms(result, chained.rooms);
       }
     }
 

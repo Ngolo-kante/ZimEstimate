@@ -284,6 +284,12 @@ export function roomsFromWords(words: OcrWord[], image: { width: number; height:
     .sort((a, b) => a.at.y - b.at.y || a.at.x - b.at.x);
 }
 
+/** Every room name printed on the plan and where it sits (fraction of the image), sized or not. */
+export function roomNamesFromWords(words: OcrWord[], image: { width: number; height: number }): Array<{ name: string; at: { x: number; y: number } }> {
+  return allNames(toLines(labelWords(words)))
+    .map((name) => ({ name: titleCase(name.text), at: { x: cx(name.box) / image.width, y: cy(name.box) / image.height } }));
+}
+
 const AREA = /^(\d{1,3}(?:[.,]\d{1,3})?)\s*(?:m²|m2|sqm|sq\.?\s?m)$/i;
 
 /** Floor areas in one line: "11,972m²", "17.5 m2". A drawing program's room stamp. */

@@ -31,6 +31,19 @@ The private plan samples were checked locally: 60 unique files from 101 uploads 
 - Two images lost the stray "[" and "|" around room names.
 - No other output changed, and none got worse.
 
+## Dimension chains · 15 December 2026
+
+About 20 of the 60 uploads print dimension chains along the walls; 9 of those are PDFs with a text layer, which is what this reads (`dimensionChains.ts`). Of the 28 PDFs, 18 give a drawing scale from their chains. The chains never add or remove a room. They only replace the AI reader's estimate of a side with the printed figure for it, when that figure is within 15 %. A room sized from them is marked "Scaled from drawing", for the person to check.
+
+Two drawings were sized room by room by hand from their chains (11 rooms in all). The AI reader's rooms were simulated around those sizes, four times each:
+
+| Reader's estimate | Sides set exactly | Left as estimated | Set to a wrong figure |
+|---|---|---|---|
+| About 10 % out | 66 of 80 | 14 | 0 |
+| About 30 % out | 0 of 80 | 65 | 15 |
+
+The 15 wrong sides took a neighbouring room's figure, which was nearer the poor estimate than the room's own. Ten of them moved towards the true size and five away. Chains of window positions, which have no wall thicknesses between their figures, are not used. A rotated plan or one whose figures are drawn at 45° gives no chains.
+
 ## Repeat locally
 
 Save the linked PDFs in order as zim-survey.pdf, zim-survey2.pdf, zim-real1.pdf and zim-real2.pdf in a separate directory. Set PLAN_BENCHMARK_DIR to its absolute path. Render the brochure pages with Poppler. The tests crop out the plan regions because the app normally reads only page one. They run the production image preparation and Tesseract reader. The surveys use PDF.js text and viewport positions.

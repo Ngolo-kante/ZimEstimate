@@ -14,6 +14,8 @@ Where the plan-reading and pricing work stands, for whoever picks it up next (Cl
 | Full uncropped brochure pages | 6 / 15 → 13 / 15; a 55 m² bathroom from dropped inch marks is gone |
 | Missing rooms and uncertain reads are flagged before pricing (already in the app) | `planReview.ts`, `checkAgainstPrinted` in `planCheck.ts`, the area reconciliation in `FloorPlanEditor.tsx` |
 | Label reader on 60 real uploads, old against new | None worse; a door schedule no longer gives 36 rooms (see MEASURED_PLAN_CHECKS.md) |
+| Multi-page PDFs | The floor plan page is found by its room names and sent alone; people can choose another page |
+| Dimension chains in PDFs | AI room sizes within 15 % of a printed chain figure take that figure (see MEASURED_PLAN_CHECKS.md) |
 
 The brochure benchmark was also the development set, so 14 / 15 overstates accuracy on unseen plans.
 
@@ -21,7 +23,7 @@ The brochure benchmark was also the development set, so 14 / 15 overstates accur
 
 | # | Task | Done when |
 |---|---|---|
-| 1 | Benchmark Zimbabwean plans. Most print dimension chains along walls (3850, 5190) rather than "W x L" labels, which this reader ignores | At least three local plans with hand-checked room sizes |
+| 1 | Benchmark Zimbabwean plans with known sizes. Two drawings were hand-sized from their chains; chains in screenshots and photos (about half of those with chains) are not read | At least three plans with sizes the owner confirms |
 | 2 | Check wall lengths against a dimensioned drawing | Exterior and interior wall length within 5 % |
 | 3 | Check doors and windows counts against the same drawing | Counts match or differences explained |
 | 4 | Compare BOQ quantities (bricks, cement, roofing) with a hand take-off for one plan | Within 5 %, differences explained |
