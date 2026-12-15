@@ -15,7 +15,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test:unit": "vitest run",
     "test:e2e": "playwright test",
-    "test:e2e:smoke": "playwright test tests/public-pages-smoke.spec.ts tests/project-creation-smoke.spec.ts",
+    "test:e2e:smoke": "playwright test tests/public-pages-smoke.spec.ts tests/house-budget.spec.ts tests/project-creation-smoke.spec.ts",
     "test": "npm run test:unit && npm run test:e2e",
     "check:env": "node scripts/check-env.ts",
     "storybook": "storybook dev -p 6006",

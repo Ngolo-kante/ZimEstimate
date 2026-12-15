@@ -2,6 +2,12 @@ import { expect, test } from '@playwright/test';
 import { estimateStageReach } from '../src/lib/estimators/stageBudgetEstimator';
 
 test.describe('Public launch surfaces', () => {
+  test.beforeEach(({ page }) => {
+    page.on('pageerror', error => {
+      expect.soft(error.message, 'Unhandled browser error').not.toContain('Supabase is not configured');
+    });
+  });
+
   test('home page exposes primary launch navigation and trust links', async ({ page }) => {
     await page.goto('/home');
     await page.waitForLoadState('networkidle');

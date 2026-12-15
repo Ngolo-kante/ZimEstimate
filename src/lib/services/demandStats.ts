@@ -4,7 +4,7 @@
 // contact_requests and projects are RLS-locked to their owners and would all
 // count zero for an anonymous visitor.
 
-import { supabase } from '@/lib/supabase';
+import { hasSupabaseConfig, supabase } from '@/lib/supabase';
 import { logger } from '@/lib/logger';
 
 export interface DemandStats {
@@ -24,6 +24,7 @@ export interface DemandStats {
  * has not run migration 038 yet looks like — the register pages must still work.
  */
 export async function getDemandStats(): Promise<DemandStats | null> {
+  if (!hasSupabaseConfig) return null;
   const { data, error } = await supabase.rpc('public_demand_stats' as never);
 
   if (error) {

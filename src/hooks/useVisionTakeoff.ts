@@ -18,7 +18,7 @@ import { laborLines } from '@/lib/calculations/laborSubstages';
 import { ADD_LATER_ITEMS } from '@/lib/estimators/addLater';
 import { materials, getBestPrice } from '@/lib/materials';
 import { TEMPORARY_WORKS_SUGGESTIONS } from '@/lib/buildFlowRules';
-import { supabase } from '@/lib/supabase';
+import { hasSupabaseConfig, supabase } from '@/lib/supabase';
 import { captureProductEvent } from '@/lib/productAnalytics';
 import { analyzePlanFile, withTimeLimit, type AnalysisPhase } from '@/lib/vision/analyzePlan';
 import { PlanReadFailure, type PlanFailureCode, type PlanPartial, type RecoveryAction, type WrongSheet } from '@/lib/vision/planFailure';
@@ -49,7 +49,9 @@ type PlanSnapshot = {
 // for it.
 async function analyzeFloorPlanAPI(file: File, signal: AbortSignal, onPreviewImage: (image: Blob) => void, onRetry?: () => void, onPhase?: (phase: AnalysisPhase) => void, fresh = false, onPageCount?: (pages: number) => void): Promise<VisionAnalysisResult> {
   // Reading is public: a stalled session refresh must not block an upload.
-  const session = await withTimeLimit(supabase.auth.getSession(), 2_000, signal).catch(() => null);
+  const session = hasSupabaseConfig
+    ? await withTimeLimit(supabase.auth.getSession(), 2_000, signal).catch(() => null)
+    : null;
   const accessToken = session?.data.session?.access_token;
   return analyzePlanFile(file, { accessToken, signal, onPreviewImage, onRetry, onPhase, fresh, onPageCount });
 }

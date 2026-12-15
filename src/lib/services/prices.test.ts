@@ -34,6 +34,7 @@ beforeEach(() => {
 describe('price services', () => {
   it('returns scraped price when observations exist', async () => {
     vi.doMock('@/lib/supabase', () => ({
+      hasSupabaseConfig: true,
       supabase: createSupabaseMock({
         price_observations: () => ({
           data: [
@@ -70,11 +71,12 @@ describe('price services', () => {
     expect(result?.priceUsd).toBe(120);
   });
 
-  it('falls back to static price when no observations', async () => {
+  it.each([true, false])('uses reference rates without observations (configured: %s)', async (configured) => {
     vi.doMock('@/lib/supabase', () => ({
-      supabase: createSupabaseMock({
+      hasSupabaseConfig: configured,
+      supabase: configured ? createSupabaseMock({
         price_observations: () => ({ data: [], error: null }),
-      }),
+      }) : null,
     }));
 
     vi.doMock('@/lib/materials', () => ({
@@ -88,8 +90,10 @@ describe('price services', () => {
       materials: [],
     }));
 
-    const { getLatestPrice } = await import('./prices');
+    const { getLatestPrice, getBatchPrices } = await import('./prices');
     const result = await getLatestPrice('steel');
+    const batch = await getBatchPrices(['steel', 'cement']);
+    expect(batch.get('cement')?.source).toBe('static');
 
     expect(result).not.toBeNull();
     expect(result?.source).toBe('static');
@@ -98,6 +102,7 @@ describe('price services', () => {
 
   it('computes weekly trend from price_weekly history', async () => {
     vi.doMock('@/lib/supabase', () => ({
+      hasSupabaseConfig: true,
       supabase: createSupabaseMock({
         price_observations: () => ({
           data: [

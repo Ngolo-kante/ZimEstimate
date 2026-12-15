@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import MainLayout from '@/components/layout/MainLayout';
 import Input from '@/components/ui/Input';
-import { supabase } from '@/lib/supabase';
+import { hasSupabaseConfig, supabase } from '@/lib/supabase';
 import { useReveal } from '@/hooks/useReveal';
 import {
   MagnifyingGlass,
@@ -51,6 +51,7 @@ export default function SupplierDirectoryPage() {
 
 
   const loadSuppliers = useCallback(async (offset = 0, append = false) => {
+    if (!hasSupabaseConfig) return;
     if (offset === 0) {
       setLoading(true);
     } else {
@@ -184,7 +185,11 @@ export default function SupplierDirectoryPage() {
           </div>
         </div>
 
-        {loading ? (
+        {!hasSupabaseConfig ? (
+          <div className="empty-state">
+            <p>The supplier directory is temporarily unavailable.</p>
+          </div>
+        ) : loading ? (
           <div className="loading-state reveal">
             <SpinnerGap size={32} className="spinner" />
             <p>Loading suppliers...</p>

@@ -25,7 +25,7 @@ import { validateDocumentFile } from '@/lib/documentFiles';
 import BrickLoader from '@/components/ui/BrickLoader';
 import WorkflowProgress from '@/components/boq/WorkflowProgress';
 import { readEstimateHandoff } from '@/lib/estimateHandoff';
-import { supabase } from '@/lib/supabase';
+import { hasSupabaseConfig, supabase } from '@/lib/supabase';
 import { createProject, saveProjectWithItems } from '@/lib/services/projects';
 import PdfViewer from '@/components/ui/PdfViewer';
 import { prepareImageForUpload } from '@/lib/compressImage';
@@ -111,8 +111,9 @@ function BoqScannerContent() {
       // Scanning does not require an account — only Save does, below. Sent
       // when a session exists purely for attribution; the endpoint itself
       // does not require it.
-      const { data } = await supabase.auth.getSession();
-      const accessToken = data.session?.access_token;
+      const accessToken = hasSupabaseConfig
+        ? (await supabase.auth.getSession()).data.session?.access_token
+        : undefined;
 
       const form = new FormData();
       form.append('file', file);

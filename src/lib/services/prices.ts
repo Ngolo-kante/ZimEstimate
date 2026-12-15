@@ -1,7 +1,7 @@
 // Price aggregation service for ZimEstimate
 // Pulls live pricing from price_observations with fallback to static data
 
-import { supabase } from '@/lib/supabase';
+import { hasSupabaseConfig, supabase } from '@/lib/supabase';
 import { Database } from '@/lib/database.types';
 import { getBestPrice as getStaticBestPrice, getPricesForMaterial, getMaterialById } from '@/lib/materials';
 import { MANUAL_PRICE_SOURCE, selectPublishedObservation } from '@/lib/pricing/publishedPrice';
@@ -71,7 +71,7 @@ export async function getLatestPrice(materialKey: string): Promise<LivePrice | n
   // approved scrapes, chosen between by the one rule every price surface
   // uses (lib/pricing/publishedPrice.ts), so this cannot disagree with the
   // price list or the admin Prices page.
-  const [manualResult, scrapedResult] = await Promise.all([
+  const [manualResult, scrapedResult] = !hasSupabaseConfig ? [{ data: [] }, { data: [] }] : await Promise.all([
     supabase.from('price_observations').select('*')
       .eq('material_key', materialKey).eq('source_name', MANUAL_PRICE_SOURCE)
       .eq('review_status', 'confirmed').order('scraped_at', { ascending: false }).limit(50),
@@ -132,7 +132,7 @@ export async function getPriceWithTrend(materialKey: string): Promise<PriceWithT
   if (!currentPrice) return null;
 
   // Fetch weekly price history for trend
-  const { data: weeklyPrices } = await supabase
+  const { data: weeklyPrices } = !hasSupabaseConfig ? { data: [] } : await supabase
     .from('price_weekly')
     .select('*')
     .eq('material_key', materialKey)
@@ -188,7 +188,7 @@ export async function getPriceAggregation(materialKey: string): Promise<PriceAgg
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
   // Fetch all recent observations for this material
-  const { data: observations } = await supabase
+  const { data: observations } = !hasSupabaseConfig ? { data: [] } : await supabase
     .from('price_observations')
     .select('*')
     .eq('material_key', materialKey)
@@ -254,7 +254,7 @@ export async function getPriceComparisons(materialKey: string): Promise<PriceCom
   const thirtyDaysAgo = new Date();
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-  const { data: observations } = await supabase
+  const { data: observations } = !hasSupabaseConfig ? { data: [] } : await supabase
     .from('price_observations')
     .select('price_usd, price_zwg, supplier_name, location, scraped_at, confidence')
     .eq('material_key', materialKey)
@@ -309,7 +309,7 @@ export async function getBatchPrices(materialKeys: string[]): Promise<Map<string
   const thirtyDaysAgo = new Date();
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-  const [manualResult, scrapedResult] = await Promise.all([
+  const [manualResult, scrapedResult] = !hasSupabaseConfig ? [{ data: [] }, { data: [] }] : await Promise.all([
     supabase.from('price_observations').select('*')
       .in('material_key', uncached).eq('source_name', MANUAL_PRICE_SOURCE)
       .eq('review_status', 'confirmed').order('scraped_at', { ascending: false }),

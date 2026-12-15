@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { User, Session, AuthError } from '@supabase/supabase-js';
-import { supabase } from '@/lib/supabase';
+import { hasSupabaseConfig, supabase } from '@/lib/supabase';
 import { Profile, TIER_LIMITS } from '@/lib/database.types';
 import { getBrowserSiteUrl } from '@/lib/siteUrl';
 import { resetAnalyticsIdentity } from '@/lib/productAnalytics';
@@ -56,7 +56,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [user, setUser] = useState<User | null>(null);
     const [profile, setProfile] = useState<Profile | null>(null);
     const [session, setSession] = useState<Session | null>(null);
-    const [isLoading, setIsLoading] = useState(true);
+    const [isLoading, setIsLoading] = useState(hasSupabaseConfig);
     const [projectCount, setProjectCount] = useState(0);
     const projectCountRefreshTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -109,6 +109,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     // Initialize auth state
     useEffect(() => {
+        // Public estimates can run without a backend. Never open a session or
+        // subscribe to auth events until both client settings are available.
+        if (!hasSupabaseConfig) return;
+
         const initializeAuth = async () => {
             try {
                 // Get current session

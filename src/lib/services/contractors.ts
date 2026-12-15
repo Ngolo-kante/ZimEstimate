@@ -1,4 +1,4 @@
-import { supabase } from '@/lib/supabase';
+import { hasSupabaseConfig, supabase } from '@/lib/supabase';
 import { logger } from '@/lib/logger';
 
 export type ContractorRow = {
@@ -147,6 +147,9 @@ export async function listListedContractors({
   limit = 24,
   offset = 0,
 }: ContractorFilters = {}): Promise<{ contractors: PublicContractorRow[]; count: number; error?: string }> {
+  if (!hasSupabaseConfig) {
+    return { contractors: [], count: 0, error: 'The contractor directory is temporarily unavailable.' };
+  }
   let query = publicContractorsView().select('*', { count: 'exact' });
 
   if (trade && trade !== 'all') {
