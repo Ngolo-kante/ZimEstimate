@@ -12,6 +12,7 @@ Where the plan-reading and pricing work stands, for whoever picks it up next (Cl
 | Printed room areas on two measured surveys | 25 / 25 |
 | Brochure room sizes read from images | 3 / 15 → 14 / 15, none wrong |
 | Full uncropped brochure pages | 6 / 15 → 13 / 15; a 55 m² bathroom from dropped inch marks is gone |
+| Missing rooms and uncertain reads are flagged before pricing (already in the app) | `planReview.ts`, `checkAgainstPrinted` in `planCheck.ts`, the area reconciliation in `FloorPlanEditor.tsx` |
 | Label reader on 60 real uploads, old against new | None worse; a door schedule no longer gives 36 rooms (see MEASURED_PLAN_CHECKS.md) |
 
 The brochure benchmark was also the development set, so 14 / 15 overstates accuracy on unseen plans.
@@ -24,9 +25,10 @@ The brochure benchmark was also the development set, so 14 / 15 overstates accur
 | 2 | Check wall lengths against a dimensioned drawing | Exterior and interior wall length within 5 % |
 | 3 | Check doors and windows counts against the same drawing | Counts match or differences explained |
 | 4 | Compare BOQ quantities (bricks, cement, roofing) with a hand take-off for one plan | Within 5 %, differences explained |
-| 5 | Show missing rooms and low-confidence reads to the person before pricing | An omitted room is never priced as zero without a warning |
-| 6 | Supplier price refresh (needs the owner, below) | Next weekly run writes rows |
-| 7 | Mobile plan upload and review pass on a real phone | Physical-device notes recorded |
+| 5 | Supplier price refresh (needs the owner, below) | Next weekly run writes rows |
+| 6 | Mobile plan upload and review pass on a real phone | Physical-device notes recorded |
+
+Tasks 1–4 need drawings with known sizes, so they wait on the owner (below).
 
 ## Needs the owner
 
