@@ -126,3 +126,13 @@ Changes were grouped by screen. Individual elapsed times were not recorded. This
 | 45–48 | The saved BOQ has no per-line source date. The overview compares the stored estimate with proposed weekly market prices and displays the market update date only. No date is assigned to a personal quote. Source history for saved lines would require additional data. |
 
 Verification passed locally with 929 unit tests, type checking, lint on changed TypeScript files and nine Playwright tests across house-budget, project-ui and boq-wizard. No deployment or database migration.
+
+## Follow-up checks · 15 December 2026
+
+- **49–52, public smoke tests.** All seven failures shared one cause. With the public Supabase settings absent, the auth subscription threw before public pages could render. Reproduced on the local server with empty settings. Kept the existing navigation and content assertions. Added a check for uncaught configuration errors and put house budget coverage in the smoke suite.
+- **53, accessibility.** Corrected low contrast on pending BOQ badges, deferred stages and chart labels. A local axe-core scan of the main content in Projects, Overview, BOQ and Quick Budget found no remaining WCAG 2.0/2.1 A or AA violations in the four tested states at 360 px. This covers automated rules only.
+- **54, keyboard.** At a simulated 360 × 425 viewport the budget summary releases sticky positioning. Actual phone keyboard and safe area checks are still open.
+- **55, dashboard.** Checked empty and populated states, a long name and a six-project search returning no matches. Reset restored all six results. The wizard also retained a project name and location selection across Back and Continue.
+- **56, pricing.** Corrected the zero-cost case where only deferred exterior work remained. Shared previews describe the selected work and avoid rounding partial funding to 100%. The full BOQ keeps deferred items by design. The estimate now shows that total before saving or downloading. Confirmed reference prices still work when the database is unavailable due to missing configuration.
+
+Local checks passed with 933 unit tests, 20 browser tests with public Supabase settings empty and 21 browser tests with normal settings and synthetic project data. No live customer records were used.

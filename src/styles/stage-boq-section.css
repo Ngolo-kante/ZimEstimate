@@ -612,7 +612,7 @@
 
 /* Waiting to buy is not a problem, so it is grey, not amber (app-wide status scheme). */
 .stage-boq .status-pill.pending {
-    color: var(--color-text-secondary);
+    color: var(--color-detail);
     background: var(--color-mist);
 }
 

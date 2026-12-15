@@ -57,7 +57,7 @@ export default function CostDonut({
     <div className="flex flex-col items-center gap-5 sm:flex-row sm:gap-8">
       <div role="img" aria-label={`Cost split: ${description}`} className={`relative ${ring} shrink-0 rounded-full`} style={{ background: conicGradient(slices) }}>
         <div className={`absolute ${size === 'sm' ? 'inset-[17%]' : 'inset-[21%]'} flex flex-col items-center justify-center rounded-full bg-[var(--color-surface)] px-1 text-center`}>
-          <span className="text-[12px] font-semibold uppercase tracking-wider text-[var(--color-text-secondary)]">{centerLabel}</span>
+          <span className="text-[12px] font-semibold uppercase tracking-wider text-[var(--color-detail)]">{centerLabel}</span>
           {/* One line: a total split over two reads as two numbers. */}
           <strong className={`mt-0.5 whitespace-nowrap ${size === 'sm' ? 'text-xs' : 'text-sm'} text-[var(--color-text)]`}>{centerValue ?? format(total)}</strong>
         </div>
@@ -69,12 +69,12 @@ export default function CostDonut({
               <span aria-hidden="true" className="h-3 w-3 shrink-0 rounded-sm" style={{ background: slice.color }} />
               <span className="min-w-0">
                 <span className="block break-words">{slice.label}</span>
-                {slice.note && <span className="block text-xs text-[var(--color-text-secondary)]">{slice.note}</span>}
+                {slice.note && <span className="block text-xs text-[var(--color-detail)]">{slice.note}</span>}
               </span>
             </dt>
             <dd className="shrink-0 text-right text-sm font-semibold text-[var(--color-text)]">
               {format(slice.value)}
-              <span className="block text-xs font-normal text-[var(--color-text-secondary)]">{total > 0 ? `${(Math.max(0, slice.value) / total * 100).toFixed(1)}%` : '0%'}</span>
+              <span className="block text-xs font-normal text-[var(--color-detail)]">{total > 0 ? `${(Math.max(0, slice.value) / total * 100).toFixed(1)}%` : '0%'}</span>
             </dd>
           </div>
         ))}

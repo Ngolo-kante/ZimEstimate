@@ -706,7 +706,7 @@ body:where(:has(.project-dashboard-shell)) {
 }
 
 /* BOQ line status: the app-wide status scheme. Done is green, a problem is red, waiting is grey. */
-.project-workspace .item-status-pill { border: 1px solid var(--color-border-light); background: var(--color-mist); color: var(--color-text-secondary); font-weight: 600; }
+.project-workspace .item-status-pill { border: 1px solid var(--color-border-light); background: var(--color-mist); color: var(--color-detail); font-weight: 600; }
 .project-workspace .item-status-pill[data-status="in-progress"] { background: var(--color-info-bg); color: var(--color-info-fg); border-color: var(--color-info-border); }
 .project-workspace .item-status-pill[data-status="purchased"] { background: var(--color-success-bg); color: var(--color-success-fg); border-color: var(--color-success-border); }
 .project-workspace .item-status-pill[data-status="over-purchased"] { background: var(--color-danger-bg); color: var(--color-danger-fg); border-color: var(--color-danger-border); }

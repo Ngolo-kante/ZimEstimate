@@ -212,7 +212,7 @@ export default function StageReachList({ rows, lines, onStatusChange }: {
         .short .name, .short .cost { color: var(--color-text-secondary); }
         .built .mark { color: var(--color-disabled); }
         .later .mark { color: var(--color-stage-unfunded-mark); }
-        .built .name, .built .cost, .later .name, .later .cost { color: var(--color-disabled); }
+        .built .name, .built .cost, .later .name, .later .cost { color: var(--color-detail); }
         .built .cost { text-decoration: line-through; }
         .pill.built { color: var(--color-detail); background: var(--color-divider); }
         .pill.later { color: var(--color-text-secondary); background: var(--color-surface-quiet); }
