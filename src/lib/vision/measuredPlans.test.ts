@@ -69,7 +69,8 @@ describe.skipIf(!directory)('measured drawings and property plans', () => {
       const found = Object.fromEntries(rooms.map(r => [r.name, [r.width, r.length]]));
       expect(Object.keys(found)).toHaveLength(rooms.length);
       expect(expected).toMatchObject(found);
-      expect(rooms.length).toBeGreaterThanOrEqual(5);
+      // 14 of 15 rooms read; the first plan's bathroom label is not read by OCR.
+      expect(rooms.length).toBeGreaterThanOrEqual(7);
     }, 30000);
   }
 });

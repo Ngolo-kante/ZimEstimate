@@ -6,12 +6,18 @@ Four public UK drawings were checked locally. We compared the app's deterministi
 |---|---|---:|---:|
 | [Measured survey 2023](https://planningregister.cherwell.gov.uk/Document/Download?fileName=DDC-2023-890-001-Measured+Survey.pdf&imageId=153065&isPlan=True&module=PLA&planId=143065&recordNumber=162373) | 10 area stamps | 8 | 10 |
 | [Measured survey 2022](https://planningregister.cherwell.gov.uk/Document/Download?fileName=DDC-2022-035+-+001+-+Measured+Survey.pdf&imageId=106357&isPlan=True&module=PLA&planId=96357&recordNumber=153910) | 15 area stamps | 11 | 15 |
-| [Malcolm Jack, page 4](https://malcolmjack.co.uk/wp-content/uploads/2023/07/Property-Schedule-4.pdf#page=4) | 8 dimension pairs | 2 | 6 |
-| [Jacobs Steel, page 4](https://media.onthemarket.com/properties/5166205/614744997/document-0.pdf#page=4) | 7 dimension pairs | 1 | 5 |
+| [Malcolm Jack, page 4](https://malcolmjack.co.uk/wp-content/uploads/2023/07/Property-Schedule-4.pdf#page=4) | 8 dimension pairs | 2 | 7 |
+| [Jacobs Steel, page 4](https://media.onthemarket.com/properties/5166205/614744997/document-0.pdf#page=4) | 7 dimension pairs | 1 | 7 |
 
 Survey scores count the correct space and exact area, allowing a shortened compound name in the baseline. Three cupboard stamps below the existing 1 m² threshold are excluded. Area stamps check a scan and do not establish room shapes.
 
-Image scores require both dimensions in metres for the correct room. The brochures give approximate sizes. Before the fix three additional pairs were wrong because the reader interpreted fragments of feet and inches as metres. After the fix all eleven returned pairs matched. A later change stopped a tall multiplication sign from merging the kitchen's metric line with the imperial line below it, which recovered the kitchen. The first image still missed the dining room and bathroom. The second missed two bedrooms with dimensions extending into bays. Avoid treating an omitted room as zero cost.
+Image scores require both dimensions in metres for the correct room. The brochures give approximate sizes. Before the fix three additional pairs were wrong because the reader interpreted fragments of feet and inches as metres. After the fixes all fourteen returned pairs matched. Later changes recovered four rooms:
+
+- the kitchen, whose metric line had merged with the imperial line below it through a tall multiplication sign;
+- the dining room, printed over two lines ("Dining" / "Room") with 2.91 m read as "291m";
+- two bedrooms printed as "4.7m into bay x 3.6m".
+
+A wall misread as one tall letter is now ignored when grouping words into lines. The first image still misses the bathroom because OCR never reads its name. Avoid treating an omitted room as zero cost.
 
 ## Repeat locally
 

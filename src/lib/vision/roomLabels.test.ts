@@ -87,6 +87,44 @@ describe('mixed imperial and metric plan labels', () => {
   );
 });
 
+describe('labels from estate-agent plans', () => {
+  // Word boxes as Tesseract returned them for the brochure benchmark in
+  // docs/MEASURED_PLAN_CHECKS.md, trimmed to the room in question.
+  it('reads a size whose sides are split by "into bay"', () => {
+    const rooms = roomsFromWords([
+      w('MASTER', 1052, 1702, 205, 38), w('BEDROOM', 1274, 1702, 256, 38),
+      w("15'6", 1071, 1757, 88, 38), w('into', 1177, 1758, 79, 37), w('bay.', 1273, 1758, 90, 47),
+      w('x', 1383, 1767, 24, 27), w("11'8", 1427, 1757, 89, 38),
+      w('4.7m', 1048, 1812, 110, 37), w('into', 1177, 1813, 79, 37), w('bay.', 1274, 1813, 90, 47),
+      w('x', 1382, 1823, 25, 26), w('3.6m', 1424, 1812, 109, 38),
+    ], { width: 1790, height: 2870 });
+    expect(rooms).toMatchObject([{ name: 'Master Bedroom', width: 4.7, length: 3.6 }]);
+  });
+
+  it('joins a name printed over two lines and puts back a lost point in "291m"', () => {
+    const rooms = roomsFromWords([
+      w('Dining', 144, 198, 78, 24), w('Room', 148, 224, 70, 19),
+      w('3.17mx', 117, 244, 70, 29), w('291m', 195, 248, 54, 16),
+      w('(10\'5"', 128, 269, 49, 17), w('x', 185, 273, 8, 11), w('9\'7")', 200, 269, 39, 17),
+    ], { width: 1650, height: 745 });
+    expect(rooms).toMatchObject([{ name: 'Dining Room', width: 3.17, length: 2.91 }]);
+  });
+
+  it('keeps a wall misread as a tall letter from moving a name onto the imperial line', () => {
+    const rooms = roomsFromWords([
+      w('Bedroom', 1005, 201, 111, 20), w('2', 1126, 201, 12, 20),
+      w('I', 1313, 222, 286, 235),
+      w('3.20m', 1006, 226, 54, 16), w('x', 1068, 231, 7, 10), w('3.58m', 1084, 226, 53, 16),
+      w('(10\'6"', 1010, 246, 66, 17), w('x', 1066, 242, 10, 28), w('11\'9")', 1085, 246, 49, 18),
+    ], { width: 1650, height: 745 });
+    expect(rooms).toMatchObject([{ name: 'Bedroom 2', width: 3.2, length: 3.58 }]);
+  });
+
+  it('does not read an unmarked three-digit number as metres', () => {
+    expect(roomsFromWords([w('KITCHEN', 100, 100), w('291 x 317', 100, 130)], IMAGE)).toEqual([]);
+  });
+});
+
 it('preserves combined names and matches area stamps on both floors', () => {
   const areas = areasFromWords([
     w('Lounge', 100, 100), w('/', 180, 100), w('Dining', 200, 100), w('19.2 m²', 145, 130),

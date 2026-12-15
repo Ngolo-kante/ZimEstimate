@@ -64,6 +64,29 @@ function toLines(words: OcrWord[]): Line[] {
       lines.push({ words: [w], y: cy(w), h });
     }
   }
+  // Words are taken top to bottom, so a size's right-hand side can start its
+  // own line before the words that bridge the gap ("4.7m into bay x 3.6m")
+  // arrive. Join lines on one baseline once they touch.
+  const extent = (l: Line) => box(l.words);
+  for (let merged = true; merged;) {
+    merged = false;
+    for (let i = 0; i < lines.length && !merged; i += 1) {
+      for (let j = i + 1; j < lines.length && !merged; j += 1) {
+        const [a, b] = [lines[i], lines[j]];
+        // The smaller height: a wall misread as one tall letter must not
+        // make every line beside it look level with it.
+        const h = Math.min(a.h, b.h);
+        const [ea, eb] = [extent(a), extent(b)];
+        if (Math.abs(a.y - b.y) >= h * 0.6 || Math.max(ea.x0 - eb.x1, eb.x0 - ea.x1) > 4 * h) continue;
+        const n = a.words.length + b.words.length;
+        a.y = (a.y * a.words.length + b.y * b.words.length) / n;
+        a.h = (a.h * a.words.length + b.h * b.words.length) / n;
+        a.words.push(...b.words);
+        lines.splice(j, 1);
+        merged = true;
+      }
+    }
+  }
   lines.forEach((l) => l.words.sort((a, b) => a.x0 - b.x0));
   return lines;
 }
@@ -86,8 +109,14 @@ function metres(raw: string, unit?: string): number | null {
   let m = unit === 'mm' || (!unit && n >= 300) ? n / 1000 : n;
   const wholeNumber = !/[.,]/.test(raw);
   if (m > MAX_ROOM_SIDE_M && wholeNumber && unit !== 'mm' && n < 300 && n / 10 >= 0.8 && n / 10 <= MAX_ROOM_SIDE_M) m = n / 10;
+  // "2.91m" read as "291m": three digits marked as metres can only be a
+  // two-decimal size with its point lost. Unmarked numbers stay as they are.
+  if (m > MAX_ROOM_SIDE_M && wholeNumber && unit === 'm' && raw.length === 3 && n / 100 >= 0.8) m = n / 100;
   return m >= 0.8 && m <= MAX_ROOM_SIDE_M ? Math.round(m * 100) / 100 : null;
 }
+
+/** Words some plans print between the two sides: "4.7m into bay x 3.6m". */
+const BETWEEN_SIDES = /^(into|bay\.?)$/i;
 
 const DIMENSION = /(\d{1,5}(?:[.,]\d{1,3})?)\s*(mm|m)?\s*[x×X*]\s*(\d{1,5}(?:[.,]\d{1,3})?)\s*(mm|m)?/g;
 
@@ -115,7 +144,7 @@ function dimensionsIn(line: Line): Array<Span & { width: number; length: number 
   const owner: number[] = [];
   line.words.forEach((w, i) => {
     if (i > 0) { text += ' '; owner.push(i); }
-    const t = w.text.replace(/[×]/g, 'x');
+    const t = BETWEEN_SIDES.test(w.text) ? '' : w.text.replace(/[×]/g, 'x');
     text += t;
     for (let k = 0; k < t.length; k += 1) owner.push(i);
   });
@@ -174,9 +203,46 @@ function namesIn(line: Line): Span[] {
 const titleCase = (s: string) =>
   s.toLowerCase().replace(/\b([a-z])/g, (c) => c.toUpperCase()).replace(/\bCup'D\b/g, "Cupboard").replace(/\bWc\b/, 'WC').replace(/\bTv\b/, 'TV');
 
+/**
+ * Words that can be label text. A wall or door swing read as one letter
+ * comes back several times taller than the writing, and grouping it with
+ * real words pulled a room's name onto the feet-and-inches line beside it.
+ */
+function labelWords(words: OcrWord[]): OcrWord[] {
+  const ws = words.filter((w) => w.text.trim() && w.x1 > w.x0 && w.y1 > w.y0);
+  const chars = (w: OcrWord) => w.text.replace(/[^A-Za-z0-9]/g, '').length;
+  // Measured on real words only: specks from hatching would shrink it.
+  const heights = ws.filter((w) => chars(w) >= 3).map((w) => w.y1 - w.y0).sort((a, b) => a - b);
+  if (!heights.length) return ws;
+  const median = heights[Math.floor(heights.length / 2)];
+  return ws.filter((w) => chars(w) > 2 || w.y1 - w.y0 <= median * 3);
+}
+
+const STACKED = new Set(['ROOM', 'AREA', 'SUITE']);
+
+/**
+ * Names printed over two lines, "DINING" with "ROOM" under it: a lone ROOM,
+ * AREA or SUITE just below a name, and not part of another name, joins it.
+ */
+function allNames(lines: Line[]): Span[] {
+  const names = lines.flatMap(namesIn);
+  const inName = (w: OcrWord) => names.some(n => cx(w) >= n.box.x0 && cx(w) <= n.box.x1 && cy(w) >= n.box.y0 && cy(w) <= n.box.y1);
+  const taken = new Set<OcrWord>();
+  return names.map((name) => {
+    const h = name.box.y1 - name.box.y0;
+    const below = lines.flatMap(l => l.words).find(w => !taken.has(w) && STACKED.has(clean(w.text)) && !inName(w)
+      && cy(w) - cy(name.box) >= h * 0.6 && cy(w) - cy(name.box) <= h * 1.8
+      && cx(w) >= name.box.x0 - h && cx(w) <= name.box.x1 + h);
+    if (!below) return name;
+    taken.add(below);
+    const text = `${name.text} ${below.text}`;
+    return { text, box: box([name.box, below], text) };
+  });
+}
+
 export function roomsFromWords(words: OcrWord[], image: { width: number; height: number }): LabelledRoom[] {
-  const lines = toLines(words.filter((w) => w.text.trim() && w.x1 > w.x0 && w.y1 > w.y0));
-  return pairWithNames(lines.flatMap(namesIn), lines.flatMap(dimensionsIn), lines)
+  const lines = toLines(labelWords(words));
+  return pairWithNames(allNames(lines), lines.flatMap(dimensionsIn), lines)
     .map(({ name, size }) => ({
       name: titleCase(name.text),
       width: size.width,
@@ -213,8 +279,8 @@ export type LabelledArea = { name: string; area: number; at: { x: number; y: num
  * to make rooms: an area alone does not say the room's shape.
  */
 export function areasFromWords(words: OcrWord[], image: { width: number; height: number }): LabelledArea[] {
-  const lines = toLines(words.filter((w) => w.text.trim() && w.x1 > w.x0 && w.y1 > w.y0));
-  return pairWithNames(lines.flatMap(namesIn), lines.flatMap(areasIn), lines)
+  const lines = toLines(labelWords(words));
+  return pairWithNames(allNames(lines), lines.flatMap(areasIn), lines)
     .map(({ name, size }) => ({ name: titleCase(name.text), area: size.area, at: { x: cx(name.box) / image.width, y: cy(name.box) / image.height } }))
     .sort((a, b) => a.at.y - b.at.y || a.at.x - b.at.x);
 }
