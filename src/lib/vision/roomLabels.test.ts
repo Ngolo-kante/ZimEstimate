@@ -133,6 +133,18 @@ describe('labels from estate-agent plans', () => {
     expect(rooms.map((r) => `${r.name} ${r.width}x${r.length}`)).toEqual(['Bathroom 2.6x2', 'Dining Room 3.6x3']);
   });
 
+  it('ignores a door and window schedule, door sizes included', () => {
+    // An ArchiCAD "All Openings Schedule": each opening's width x height in a
+    // row of far-apart cells, with the room it opens from in the row above.
+    const sizes = ['5,216×2,800', '5,810×3,100', '900×2,400', '900×2,400', '900×2,400', '1,027×3,100', '1,670×3,100', '5,378×3,100'];
+    const rooms = ['Master Bedroom', 'Lounge', 'Passage', 'Passage', 'Lobby', 'Entrance Hall', 'Entrance Hall', 'Lounge'];
+    const words = [
+      ...sizes.map((t, i) => w(t, 100 + i * 120, 100, 30, 4)),
+      ...rooms.flatMap((t, i) => t.split(' ').map((part, k) => w(part, 100 + i * 120 + k * 22, 94, 20, 4))),
+    ];
+    expect(roomsFromWords(words, IMAGE)).toEqual([]);
+  });
+
   it('does not read an unmarked three-digit number as metres', () => {
     expect(roomsFromWords([w('KITCHEN', 100, 100), w('291 x 317', 100, 130)], IMAGE)).toEqual([]);
   });

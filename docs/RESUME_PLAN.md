@@ -11,6 +11,8 @@ Where the plan-reading and pricing work stands, for whoever picks it up next (Cl
 | Supplier comparisons use the same filters as headline prices; empty weekly refreshes are flagged | `2afae6d` |
 | Printed room areas on two measured surveys | 25 / 25 |
 | Brochure room sizes read from images | 3 / 15 → 14 / 15, none wrong |
+| Full uncropped brochure pages | 6 / 15 → 13 / 15; a 55 m² bathroom from dropped inch marks is gone |
+| Label reader on 60 real uploads, old against new | None worse; a door schedule no longer gives 36 rooms (see MEASURED_PLAN_CHECKS.md) |
 
 The brochure benchmark was also the development set, so 14 / 15 overstates accuracy on unseen plans.
 
@@ -18,22 +20,21 @@ The brochure benchmark was also the development set, so 14 / 15 overstates accur
 
 | # | Task | Done when |
 |---|---|---|
-| 1 | Run the label reader on the private real-upload samples (October 2026) and record how many printed sizes it finds, before and after the December changes | Counts recorded here, no regressions |
-| 2 | Benchmark Zimbabwean plans. Most print dimension chains along walls (3850, 5190) rather than "W x L" labels, which this reader ignores | At least three local plans with hand-checked room sizes |
-| 3 | Check wall lengths against a dimensioned drawing | Exterior and interior wall length within 5 % |
-| 4 | Check doors and windows counts against the same drawing | Counts match or differences explained |
-| 5 | Compare BOQ quantities (bricks, cement, roofing) with a hand take-off for one plan | Within 5 %, differences explained |
-| 6 | Show missing rooms and low-confidence reads to the person before pricing | An omitted room is never priced as zero without a warning |
-| 7 | Supplier price refresh (needs the owner, below) | Next weekly run writes rows |
-| 8 | Mobile plan upload and review pass on a real phone | Physical-device notes recorded |
+| 1 | Benchmark Zimbabwean plans. Most print dimension chains along walls (3850, 5190) rather than "W x L" labels, which this reader ignores | At least three local plans with hand-checked room sizes |
+| 2 | Check wall lengths against a dimensioned drawing | Exterior and interior wall length within 5 % |
+| 3 | Check doors and windows counts against the same drawing | Counts match or differences explained |
+| 4 | Compare BOQ quantities (bricks, cement, roofing) with a hand take-off for one plan | Within 5 %, differences explained |
+| 5 | Show missing rooms and low-confidence reads to the person before pricing | An omitted room is never priced as zero without a warning |
+| 6 | Supplier price refresh (needs the owner, below) | Next weekly run writes rows |
+| 7 | Mobile plan upload and review pass on a real phone | Physical-device notes recorded |
 
 ## Needs the owner
 
 - **Supplier mappings.** The weekly collector has zero confirmed product matches, so it writes no prices. The newest public price was 64 days old on 15 December. Approve matches at `/admin/price-matches` (17 of 30 materials have suggestions). Agents must not approve them.
-- **Zimbabwean measured drawings.** One or more plans with known room sizes, or permission to use the private upload samples for task 1.
+- **Zimbabwean measured drawings.** One or more plans with known room sizes. The private samples have no reference sizes, so they show what changed, not what is right.
 - **Physical-device testing** of the mobile changes.
 - **CI test account.** The authenticated smoke test is skipped because CI has no credentials.
 
 ## Benchmarks
 
-The four external drawings live outside the repo. The `PLAN_BENCHMARK_DIR` steps are in [MEASURED_PLAN_CHECKS.md](MEASURED_PLAN_CHECKS.md#repeat-locally). Copies were in `/tmp` on 15 December and a reboot clears them.
+The four external drawings live outside the repo. The `PLAN_BENCHMARK_DIR` steps are in [MEASURED_PLAN_CHECKS.md](MEASURED_PLAN_CHECKS.md#repeat-locally). Copies were in `/tmp` on 15 December and a reboot clears them. The real-upload comparison harness is described in the memory notes and kept outside the repo.

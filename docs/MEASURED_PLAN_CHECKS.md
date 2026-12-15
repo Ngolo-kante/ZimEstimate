@@ -21,6 +21,16 @@ A wall misread as one tall letter is now ignored when grouping words into lines.
 
 The scores above use cropped plan regions. On the full uncropped pages, as a person would upload them, the second brochure read its bathroom as 8.4 × 6.5 m. OCR had returned "8'4 x 6'5" as "84x65", and putting the decimal points back produced a 55 m² room. That bathroom's real size then went to the dining room. Sizes printed as written are now paired first, and a size that needed a decimal point restored only goes to a room no written size claimed. Full pages now read 6 of 8 and 7 of 7 rooms correctly, up from 2 and 4, with none wrong. The first image still misses the bathroom because OCR never reads its name. Avoid treating an omitted room as zero cost.
 
+## Real uploads · 15 December 2026
+
+The private plan samples were checked locally: 60 unique files from 101 uploads (28 PDF, 18 JPG and 14 PNG). They have no reference sizes, so every output that changed was checked against the drawing. No files or their contents leave the machine.
+
+- Only 11 of the 60 print room sizes or areas as labels. Most Zimbabwean plans give dimension chains along the walls (3850, 5190), which this reader does not use.
+- One ArchiCAD sheet gave 36 "rooms" from its door and window schedule. Each opening's width × height was paired with the room name in the next row, for example "Kitchen 0.8 × 1.4" from a window. Eight or more sizes on one baseline are now treated as a schedule. That sheet now gives none, and a second sheet lost a garage door it had read as a 5.4 × 2.1 m garage.
+- A simple four-room PDF went from 2 to 4 rooms read, all correct.
+- Two images lost the stray "[" and "|" around room names.
+- No other output changed, and none got worse.
+
 ## Repeat locally
 
 Save the linked PDFs in order as zim-survey.pdf, zim-survey2.pdf, zim-real1.pdf and zim-real2.pdf in a separate directory. Set PLAN_BENCHMARK_DIR to its absolute path. Render the brochure pages with Poppler. The tests crop out the plan regions because the app normally reads only page one. They run the production image preparation and Tesseract reader. The surveys use PDF.js text and viewport positions.

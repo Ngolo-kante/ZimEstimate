@@ -144,7 +144,23 @@ function inProse(line: Line, start: number, end: number): boolean {
 }
 
 /** Sizes in one line, with the words they came from. */
-type Dimension = Span & { width: number; length: number; restored?: boolean };
+const SCHEDULE_ROW = 8;
+
+/**
+ * Eight or more sizes on one baseline, however far apart, are a door and
+ * window schedule (each opening's width x height in a row of cells), not
+ * rooms. Paired with the room names in the next row, one real ArchiCAD sheet
+ * gave 36 "rooms".
+ */
+function withoutSchedules<T extends Span>(sizes: T[]): T[] {
+  return sizes.filter((size) => {
+    const h = size.box.y1 - size.box.y0;
+    return sizes.filter((other) => Math.abs(cy(other.box) - cy(size.box)) < h * 0.5).length < SCHEDULE_ROW;
+  });
+}
+
+/** door: an opening's size, kept only so a schedule row is counted whole. */
+type Dimension = Span & { width: number; length: number; restored?: boolean; door?: boolean };
 
 function dimensionsIn(line: Line): Dimension[] {
   // Rebuild the line's text, remembering which word each character came from,
@@ -173,8 +189,9 @@ function dimensionsIn(line: Line): Dimension[] {
     // A door's size (0.9 x 2.1 m, the standard 900 x 2100) printed by a
     // room name is not that room's size.
     const [short, long] = [a, b].sort((p, q) => p - q);
-    if (short <= 1.0 && long >= 2.0 && long <= 2.4) continue;
+    const door = short <= 1.0 && long >= 2.0 && long <= 2.4;
     found.push({
+      door,
       text: match[0], box: box(line.words.slice(start, end + 1)), width: a, length: b,
       restored: restored(match[1], match[2] ?? match[4], a) || restored(match[3], match[4] ?? match[2], b),
     });
@@ -256,7 +273,8 @@ function allNames(lines: Line[]): Span[] {
 
 export function roomsFromWords(words: OcrWord[], image: { width: number; height: number }): LabelledRoom[] {
   const lines = toLines(labelWords(words));
-  return pairWithNames(allNames(lines), lines.flatMap(dimensionsIn), lines)
+  const sizes = withoutSchedules(lines.flatMap(dimensionsIn)).filter((size) => !size.door);
+  return pairWithNames(allNames(lines), sizes, lines)
     .map(({ name, size }) => ({
       name: titleCase(name.text),
       width: size.width,
