@@ -6,12 +6,12 @@ Four public UK drawings were checked locally. We compared the app's deterministi
 |---|---|---:|---:|
 | [Measured survey 2023](https://planningregister.cherwell.gov.uk/Document/Download?fileName=DDC-2023-890-001-Measured+Survey.pdf&imageId=153065&isPlan=True&module=PLA&planId=143065&recordNumber=162373) | 10 area stamps | 8 | 10 |
 | [Measured survey 2022](https://planningregister.cherwell.gov.uk/Document/Download?fileName=DDC-2022-035+-+001+-+Measured+Survey.pdf&imageId=106357&isPlan=True&module=PLA&planId=96357&recordNumber=153910) | 15 area stamps | 11 | 15 |
-| [Malcolm Jack, page 4](https://malcolmjack.co.uk/wp-content/uploads/2023/07/Property-Schedule-4.pdf#page=4) | 8 dimension pairs | 2 | 5 |
+| [Malcolm Jack, page 4](https://malcolmjack.co.uk/wp-content/uploads/2023/07/Property-Schedule-4.pdf#page=4) | 8 dimension pairs | 2 | 6 |
 | [Jacobs Steel, page 4](https://media.onthemarket.com/properties/5166205/614744997/document-0.pdf#page=4) | 7 dimension pairs | 1 | 5 |
 
 Survey scores count the correct space and exact area, allowing a shortened compound name in the baseline. Three cupboard stamps below the existing 1 m² threshold are excluded. Area stamps check a scan and do not establish room shapes.
 
-Image scores require both dimensions in metres for the correct room. The brochures give approximate sizes. Before the fix three additional pairs were wrong because the reader interpreted fragments of feet and inches as metres. After the fix all ten returned pairs matched. The first image still missed the dining room, kitchen and bathroom. The second missed two bedrooms with dimensions extending into bays. Avoid treating an omitted room as zero cost.
+Image scores require both dimensions in metres for the correct room. The brochures give approximate sizes. Before the fix three additional pairs were wrong because the reader interpreted fragments of feet and inches as metres. After the fix all eleven returned pairs matched. A later change stopped a tall multiplication sign from merging the kitchen's metric line with the imperial line below it, which recovered the kitchen. The first image still missed the dining room and bathroom. The second missed two bedrooms with dimensions extending into bays. Avoid treating an omitted room as zero cost.
 
 ## Repeat locally
 

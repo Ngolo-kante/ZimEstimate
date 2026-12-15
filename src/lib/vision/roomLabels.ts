@@ -51,11 +51,15 @@ function toLines(words: OcrWord[]): Line[] {
   const lines: Line[] = [];
   for (const w of [...words].sort((a, b) => cy(a) - cy(b))) {
     const h = Math.max(1, w.y1 - w.y0);
-    const line = lines.find((l) => Math.abs(l.y - cy(w)) < Math.max(l.h, h) * 0.6);
+    // Keep distant room stamps independent. A row of offset neighbours
+    // can otherwise merge a metric line with the imperial line below it.
+    const separator = /^[x×]$/i.test(w.text);
+    const line = lines.find((l) => Math.abs(l.y - cy(w)) < (separator ? l.h : Math.max(l.h, h)) * 0.6
+      && l.words.some(other => Math.max(other.x0 - w.x1, w.x0 - other.x1) <= 4 * Math.max(l.h, h)));
     if (line) {
       line.words.push(w);
       line.y = (line.y * (line.words.length - 1) + cy(w)) / line.words.length;
-      line.h = Math.max(line.h, h);
+      line.h += (h - line.h) / line.words.length;
     } else {
       lines.push({ words: [w], y: cy(w), h });
     }
