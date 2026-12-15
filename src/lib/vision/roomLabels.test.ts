@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { roomsFromWords, type OcrWord } from './roomLabels';
+import { areasFromWords, roomsFromWords, type OcrWord } from './roomLabels';
 
 const w = (text: string, x0: number, y0: number, width = text.length * 12, height = 24): OcrWord =>
   ({ text, x0, y0, x1: x0 + width, y1: y0 + height });
@@ -74,4 +74,29 @@ describe('rooms from the words printed on a plan', () => {
   it('gives nothing for a plan with no printed sizes', () => {
     expect(roomsFromWords([w('LOUNGE', 100, 100), w('KITCHEN', 400, 100)], IMAGE)).toEqual([]);
   });
+});
+
+describe('mixed imperial and metric plan labels', () => {
+  it.each(["11'4 x 8'8", "11’4 x 8’8", "11′4 x 8′8", '11"4 x 8"8', "125 x 10'4"])(
+    'does not price inches as metres in %s', imperial => {
+      const labels = [w('KITCHEN', 100, 100), w(imperial, 100, 130)];
+      expect(roomsFromWords(labels, IMAGE)).toEqual([]);
+      expect(roomsFromWords([...labels, w('3.5m x 2.6m', 100, 160)], IMAGE))
+        .toEqual([expect.objectContaining({ name: 'Kitchen', width: 3.5, length: 2.6 })]);
+    },
+  );
+});
+
+it('preserves combined names and matches area stamps on both floors', () => {
+  const areas = areasFromWords([
+    w('Lounge', 100, 100), w('/', 180, 100), w('Dining', 200, 100), w('19.2 m²', 145, 130),
+    w('Kitchen/Dining', 500, 100), w('35 m²', 550, 130),
+    w('Landing', 100, 300), w('8.5 m²', 100, 330),
+    w('Utility', 500, 300), w('10 m²', 500, 330),
+    w('Conservatory', 100, 500), w('13.2 m²', 100, 530),
+  ], IMAGE);
+  expect(areas.map(r => [r.name, r.area])).toEqual([
+    ['Lounge / Dining', 19.2], ['Kitchen/Dining', 35], ['Landing', 8.5],
+    ['Utility', 10], ['Conservatory', 13.2],
+  ]);
 });

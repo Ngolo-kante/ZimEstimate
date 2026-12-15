@@ -20,6 +20,7 @@ export type LabelledRoom = {
 };
 
 const ROOM_WORDS = [
+  'CONSERVATORY', 'LANDING', 'UTILITY', "CUP'D", 'CUPBOARD',
   'LOUNGE', 'LIVING', 'SITTING', 'FAMILY', 'TV', 'DINING', 'KITCHEN', 'SCULLERY', 'PANTRY', 'LAUNDRY',
   'BEDROOM', 'BED', 'BEDRM', 'MASTER', 'GUEST', 'BATHROOM', 'BATH', 'TOILET', 'WC', 'W.C', 'SHOWER',
   'ENSUITE', 'EN-SUITE', 'EN', 'STUDY', 'OFFICE', 'GARAGE', 'CARPORT', 'VERANDAH', 'VERANDA', 'PATIO',
@@ -116,6 +117,11 @@ function dimensionsIn(line: Line): Array<Span & { width: number; length: number 
   });
   const found: Array<Span & { width: number; length: number }> = [];
   for (const match of text.matchAll(DIMENSION)) {
+    // An imperial line such as 11'4 x 8'8 contains the substring "4 x 8".
+    // Skip it so the metric label underneath can be paired with the room.
+    const before = text.slice(0, match.index);
+    const after = text.slice(match.index + match[0].length);
+    if (/['’′"”″]\s*$/.test(before) || /^\s*['’′"”″]/.test(after)) continue;
     const a = metres(match[1], match[2] ?? match[4]);
     const b = metres(match[3], match[4] ?? match[2]);
     if (a === null || b === null) continue;
@@ -131,18 +137,27 @@ function dimensionsIn(line: Line): Array<Span & { width: number; length: number 
   return found;
 }
 
+function isRoomName(text: string): boolean {
+  return text.split('/').every(part => NAME_WORDS.has(nameWord(part)));
+}
+
 /** Room names in one line: a room word, with the words that belong to it. */
 function namesIn(line: Line): Span[] {
   const names: Span[] = [];
   const ws = line.words;
   for (let i = 0; i < ws.length; i += 1) {
-    if (!NAME_WORDS.has(nameWord(ws[i].text))) continue;
+    if (!isRoomName(ws[i].text)) continue;
     let j = i;
     while (j + 1 < ws.length) {
       const next = clean(ws[j + 1].text);
       const gap = ws[j + 1].x0 - ws[j].x1;
       if (gap > (ws[j].y1 - ws[j].y0) * 2.5) break;
-      if (NAME_WORDS.has(nameWord(ws[j + 1].text)) || QUALIFIERS.has(next)) { j += 1; continue; }
+      if (ws[j + 1].text === '/' && ws[j + 2] && isRoomName(ws[j + 2].text)
+        && ws[j + 2].x0 - ws[j + 1].x1 <= (ws[j].y1 - ws[j].y0) * 2.5) {
+        j += 2;
+        continue;
+      }
+      if (isRoomName(ws[j + 1].text) || QUALIFIERS.has(next)) { j += 1; continue; }
       break;
     }
     const part = ws.slice(i, j + 1);
@@ -153,7 +168,7 @@ function namesIn(line: Line): Span[] {
 }
 
 const titleCase = (s: string) =>
-  s.toLowerCase().replace(/\b([a-z])/g, (c) => c.toUpperCase()).replace(/\bWc\b/, 'WC').replace(/\bTv\b/, 'TV');
+  s.toLowerCase().replace(/\b([a-z])/g, (c) => c.toUpperCase()).replace(/\bCup'D\b/g, "Cupboard").replace(/\bWc\b/, 'WC').replace(/\bTv\b/, 'TV');
 
 export function roomsFromWords(words: OcrWord[], image: { width: number; height: number }): LabelledRoom[] {
   const lines = toLines(words.filter((w) => w.text.trim() && w.x1 > w.x0 && w.y1 > w.y0));

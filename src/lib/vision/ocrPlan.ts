@@ -10,7 +10,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import sharp from 'sharp';
-import { createWorker, type Worker } from 'tesseract.js';
+import { createWorker, PSM, type Worker } from 'tesseract.js';
 import { roomsFromWords, type LabelledRoom, type OcrWord } from './roomLabels';
 import type { ReadingCopy } from './readingCopy';
 
@@ -23,6 +23,10 @@ function getWorker(): Promise<Worker> {
     langPath: path.join(process.cwd(), 'node_modules/@tesseract.js-data/eng/4.0.0_best_int'),
     cachePath: path.join(os.tmpdir(), 'zimestimate-ocr'),
     gzip: true,
+  }).then(async ocr => {
+    // Room labels are scattered across a drawing, not a single block of prose.
+    await ocr.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
+    return ocr;
   }).catch((error) => { worker = null; throw error; });
   return worker;
 }
