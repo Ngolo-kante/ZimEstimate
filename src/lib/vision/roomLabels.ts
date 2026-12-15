@@ -115,6 +115,13 @@ function metres(raw: string, unit?: string): number | null {
   return m >= 0.8 && m <= MAX_ROOM_SIDE_M ? Math.round(m * 100) / 100 : null;
 }
 
+/** True when metres() had to put back a decimal point to make a room size. */
+function restored(raw: string, unit: string | undefined, m: number): boolean {
+  const n = Number(raw.replace(',', '.'));
+  const face = unit === 'mm' || (!unit && n >= 300) ? n / 1000 : n;
+  return Math.abs(face - m) > 1e-9;
+}
+
 /** Words some plans print between the two sides: "4.7m into bay x 3.6m". */
 const BETWEEN_SIDES = /^(into|bay\.?)$/i;
 
@@ -137,7 +144,9 @@ function inProse(line: Line, start: number, end: number): boolean {
 }
 
 /** Sizes in one line, with the words they came from. */
-function dimensionsIn(line: Line): Array<Span & { width: number; length: number }> {
+type Dimension = Span & { width: number; length: number; restored?: boolean };
+
+function dimensionsIn(line: Line): Dimension[] {
   // Rebuild the line's text, remembering which word each character came from,
   // so a size split over "3.6" + "x4.5m" is found and placed.
   let text = '';
@@ -148,7 +157,7 @@ function dimensionsIn(line: Line): Array<Span & { width: number; length: number 
     text += t;
     for (let k = 0; k < t.length; k += 1) owner.push(i);
   });
-  const found: Array<Span & { width: number; length: number }> = [];
+  const found: Dimension[] = [];
   for (const match of text.matchAll(DIMENSION)) {
     // An imperial line such as 11'4 x 8'8 contains the substring "4 x 8".
     // Skip it so the metric label underneath can be paired with the room.
@@ -165,7 +174,10 @@ function dimensionsIn(line: Line): Array<Span & { width: number; length: number 
     // room name is not that room's size.
     const [short, long] = [a, b].sort((p, q) => p - q);
     if (short <= 1.0 && long >= 2.0 && long <= 2.4) continue;
-    found.push({ text: match[0], box: box(line.words.slice(start, end + 1)), width: a, length: b });
+    found.push({
+      text: match[0], box: box(line.words.slice(start, end + 1)), width: a, length: b,
+      restored: restored(match[1], match[2] ?? match[4], a) || restored(match[3], match[4] ?? match[2], b),
+    });
   }
   return found;
 }
@@ -194,7 +206,9 @@ function namesIn(line: Line): Span[] {
       break;
     }
     const part = ws.slice(i, j + 1);
-    names.push({ text: part.map((w) => w.text.replace(/(?<=[A-Za-z])(\d+)$/, ' $1')).join(' ').trim(), box: box(part) });
+    // OCR often wraps a name in bits of the wall around it: "[BATHROOM|".
+    const words = part.map((w) => w.text.replace(/^[[\]|({]+|[[\]|)}]+$/g, '').replace(/(?<=[A-Za-z])(\d+)$/, ' $1'));
+    names.push({ text: words.join(' ').trim(), box: box(part) });
     i = j;
   }
   return names;
@@ -285,8 +299,14 @@ export function areasFromWords(words: OcrWord[], image: { width: number; height:
     .sort((a, b) => a.at.y - b.at.y || a.at.x - b.at.x);
 }
 
-/** Each printed figure goes to the room name just above it, or beside it on its line. */
-function pairWithNames<T extends Span>(names: Span[], sizes: T[], lines: Line[]): Array<{ name: Span; size: T }> {
+/**
+ * Each printed figure goes to the room name just above it, or beside it on its line.
+ * Figures printed as written are placed first. One that needed a decimal point
+ * put back may be an imperial size whose feet and inch marks OCR dropped
+ * ("8'4 x 6'5" read as "84x65", a 55 m² bathroom), so it only goes to a room
+ * no written size claimed.
+ */
+function pairWithNames<T extends Span & { restored?: boolean }>(names: Span[], sizes: T[], lines: Line[]): Array<{ name: Span; size: T }> {
   // The height of the label text itself. Averaging every line let the specks
   // a reader picks out of walls and hatching shrink it, and a size printed a
   // normal line below its name then looked too far away to belong to it.
@@ -297,7 +317,8 @@ function pairWithNames<T extends Span>(names: Span[], sizes: T[], lines: Line[])
 
   const used = new Set<number>();
   const pairs: Array<{ name: Span; size: T }> = [];
-  for (const size of [...sizes].sort((a, b) => cy(a.box) - cy(b.box))) {
+  const order = [...sizes].sort((a, b) => Number(!!a.restored) - Number(!!b.restored) || cy(a.box) - cy(b.box));
+  for (const size of order) {
     let best = -1;
     let bestScore = Infinity;
     names.forEach((name, i) => {

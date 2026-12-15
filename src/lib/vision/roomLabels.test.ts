@@ -120,6 +120,19 @@ describe('labels from estate-agent plans', () => {
     expect(rooms).toMatchObject([{ name: 'Bedroom 2', width: 3.2, length: 3.58 }]);
   });
 
+  it('prefers the metric size to an imperial one whose inch marks OCR dropped', () => {
+    // "8'4 x 6'5" came back as "84x65": read as 8.4 x 6.5 m, a 55 m² bathroom,
+    // and the bathroom's real size then went to the dining room.
+    const rooms = roomsFromWords([
+      w('[BATHROOM|', 642, 460, 89, 12), w('84x65', 658, 478, 58, 12),
+      w('2.6m', 643, 495, 59, 12), w('x', 683, 491, 8, 24), w('2.0m', 708, 495, 21, 12),
+      w('DINING', 436, 503, 73, 16), w('ROOM', 516, 503, 63, 16),
+      w("11'9x", 465, 526, 53, 17), w("10'", 526, 526, 25, 17),
+      w('3.6m', 450, 549, 45, 17), w('x', 502, 554, 11, 11), w('3.0m', 519, 549, 46, 17),
+    ], { width: 1414, height: 2000 });
+    expect(rooms.map((r) => `${r.name} ${r.width}x${r.length}`)).toEqual(['Bathroom 2.6x2', 'Dining Room 3.6x3']);
+  });
+
   it('does not read an unmarked three-digit number as metres', () => {
     expect(roomsFromWords([w('KITCHEN', 100, 100), w('291 x 317', 100, 130)], IMAGE)).toEqual([]);
   });

@@ -17,7 +17,9 @@ Image scores require both dimensions in metres for the correct room. The brochur
 - the dining room, printed over two lines ("Dining" / "Room") with 2.91 m read as "291m";
 - two bedrooms printed as "4.7m into bay x 3.6m".
 
-A wall misread as one tall letter is now ignored when grouping words into lines. The first image still misses the bathroom because OCR never reads its name. Avoid treating an omitted room as zero cost.
+A wall misread as one tall letter is now ignored when grouping words into lines.
+
+The scores above use cropped plan regions. On the full uncropped pages, as a person would upload them, the second brochure read its bathroom as 8.4 × 6.5 m. OCR had returned "8'4 x 6'5" as "84x65", and putting the decimal points back produced a 55 m² room. That bathroom's real size then went to the dining room. Sizes printed as written are now paired first, and a size that needed a decimal point restored only goes to a room no written size claimed. Full pages now read 6 of 8 and 7 of 7 rooms correctly, up from 2 and 4, with none wrong. The first image still misses the bathroom because OCR never reads its name. Avoid treating an omitted room as zero cost.
 
 ## Repeat locally
 
