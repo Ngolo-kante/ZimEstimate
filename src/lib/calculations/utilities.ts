@@ -1,4 +1,5 @@
-import { getBestPrice } from '@/lib/materials';
+import { getBestPrice, getMaterialById } from '@/lib/materials';
+import { waterTankId } from '@/lib/catalog/waterTanks';
 import type {
   SolarAppliance,
   SolarDailyUsage,
@@ -71,6 +72,17 @@ const getMaterialPrice = (materialId: string): MaterialPrice => {
   const price = getBestPrice(materialId);
   if (!price) return DEFAULT_PRICES;
   return { usd: price.priceUsd, zwg: price.priceZwg };
+};
+
+/**
+ * The catalog's vertical tank for a house's water or rainwater storage: the
+ * house options are 2,500, 5,000 and 10,000 L, and other sizes round down to
+ * the nearest of those, as before.
+ */
+export const houseTank = (litres: number) => {
+  const size = litres >= 10000 ? 10000 : litres >= 5000 ? 5000 : 2500;
+  const id = waterTankId('vertical', size);
+  return { id, name: getMaterialById(id)?.name ?? `Vertical Water Tank ${size.toLocaleString('en-US')}L` };
 };
 
 const createBoqItem = (
@@ -209,19 +221,8 @@ export function calculateWaterSupply(input: WaterSizingInput): GeneratedBOQItem[
   }
 
   if (input.tankCount > 0) {
-    const tankId =
-      input.tankSize >= 10000
-        ? 'tank-jojo-10000'
-        : input.tankSize >= 5000
-          ? 'tank-jojo-5000'
-          : 'tank-jojo-2500';
-    const tankName =
-      input.tankSize >= 10000
-        ? 'Water Tank 10,000L'
-        : input.tankSize >= 5000
-          ? 'Water Tank 5,000L'
-          : 'Water Tank 2,500L';
-    items.push(createBoqItem(tankId, tankName, input.tankCount, 'each', `${input.tankCount} tank(s)`));
+    const tank = houseTank(input.tankSize);
+    items.push(createBoqItem(tank.id, tank.name, input.tankCount, 'each', `${input.tankCount} tank(s)`));
 
     if (input.tankStandRequired) {
       items.push(createBoqItem('tank-stand-brick', 'Tank Stand (Brick)', input.tankCount, 'each', 'Tank stand'));
@@ -275,19 +276,8 @@ export function calculateRainwaterHarvesting(input: RainwaterSizingInput): Gener
   items.push(createBoqItem('rainwater-tank-base', 'Tank Base Slab', 1, 'each', 'Tank base'));
 
   if (input.tankSizeLitres > 0) {
-    const tankId =
-      input.tankSizeLitres >= 10000
-        ? 'tank-jojo-10000'
-        : input.tankSizeLitres >= 5000
-          ? 'tank-jojo-5000'
-          : 'tank-jojo-2500';
-    const tankName =
-      input.tankSizeLitres >= 10000
-        ? 'Water Tank 10,000L'
-        : input.tankSizeLitres >= 5000
-          ? 'Water Tank 5,000L'
-          : 'Water Tank 2,500L';
-    items.push(createBoqItem(tankId, tankName, 1, 'each', `${input.tankSizeLitres}L storage`));
+    const tank = houseTank(input.tankSizeLitres);
+    items.push(createBoqItem(tank.id, tank.name, 1, 'each', `${input.tankSizeLitres}L storage`));
   }
 
   if (input.firstFlush) {
