@@ -4,7 +4,7 @@
 import { hasSupabaseConfig, supabase } from '@/lib/supabase';
 import { Database } from '@/lib/database.types';
 import { getBestPrice as getStaticBestPrice, getPricesForMaterial, getMaterialById } from '@/lib/materials';
-import { MANUAL_PRICE_SOURCE, selectPublishedObservation } from '@/lib/pricing/publishedPrice';
+import { latestSupplierObservations, MANUAL_PRICE_SOURCE, selectPublishedObservation } from '@/lib/pricing/publishedPrice';
 
 type PriceObservation = Database['public']['Tables']['price_observations']['Row'];
 type PriceWeekly = Database['public']['Tables']['price_weekly']['Row'];
@@ -180,10 +180,7 @@ export async function getPriceWithTrend(materialKey: string): Promise<PriceWithT
   };
 }
 
-/**
- * Get full price aggregation with all supplier prices
- */
-export async function getPriceAggregation(materialKey: string): Promise<PriceAggregation | null> {
+async function supplierQuotes(materialKey: string) {
   const thirtyDaysAgo = new Date();
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
@@ -196,6 +193,17 @@ export async function getPriceAggregation(materialKey: string): Promise<PriceAgg
     .in('review_status', ['auto', 'confirmed'])
     .order('scraped_at', { ascending: false });
 
+  return latestSupplierObservations(
+    (observations ?? []) as PriceObservation[], getMaterialById(materialKey)?.unit ?? '',
+    getStaticBestPrice(materialKey)?.priceUsd,
+  );
+}
+
+/**
+ * Get full price aggregation with all supplier prices
+ */
+export async function getPriceAggregation(materialKey: string): Promise<PriceAggregation | null> {
+  const observations = await supplierQuotes(materialKey);
   const priceWithTrend = await getPriceWithTrend(materialKey);
   if (!priceWithTrend) return null;
 
@@ -251,20 +259,10 @@ export async function getPriceAggregation(materialKey: string): Promise<PriceAgg
  * Prefers recent scraped observations, falls back to static supplier prices.
  */
 export async function getPriceComparisons(materialKey: string): Promise<PriceComparison[]> {
-  const thirtyDaysAgo = new Date();
-  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-
-  const { data: observations } = !hasSupabaseConfig ? { data: [] } : await supabase
-    .from('price_observations')
-    .select('price_usd, price_zwg, supplier_name, location, scraped_at, confidence')
-    .eq('material_key', materialKey)
-    .gte('scraped_at', thirtyDaysAgo.toISOString())
-    .in('review_status', ['auto', 'confirmed'])
-    .order('price_usd', { ascending: true });
-
-  if (observations && observations.length > 0) {
-    return (observations as PriceObservation[]).map((obs) => ({
-      supplierName: obs.supplier_name || 'Supplier',
+  const observations = await supplierQuotes(materialKey);
+  if (observations.length) {
+    return observations.sort((a, b) => Number(a.price_usd) - Number(b.price_usd)).map((obs) => ({
+      supplierName: obs.supplier_name || obs.source_name || 'Supplier',
       priceUsd: obs.price_usd || 0,
       priceZwg: obs.price_zwg || (obs.price_usd || 0) * 30,
       lastUpdated: new Date(obs.scraped_at),
@@ -274,7 +272,9 @@ export async function getPriceComparisons(materialKey: string): Promise<PriceCom
     }));
   }
 
-  const staticPrices = getPricesForMaterial(materialKey);
+  const staticPrices = getPricesForMaterial(materialKey)
+    .filter(price => price.inStock && Number.isFinite(price.priceUsd) && price.priceUsd > 0)
+    .sort((a, b) => a.priceUsd - b.priceUsd);
   return staticPrices.map((priceInfo) => ({
     supplierName: priceInfo.supplier.name,
     priceUsd: priceInfo.priceUsd,
@@ -388,6 +388,7 @@ export function getConfidenceColor(confidence: number): string {
 export function formatLastUpdated(date: Date): string {
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
+  if (!Number.isFinite(diffMs) || diffMs < 0) return 'Date unavailable';
   const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
   const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
   const diffMinutes = Math.floor(diffMs / (1000 * 60));
@@ -405,7 +406,7 @@ export function formatLastUpdated(date: Date): string {
     const weeks = Math.floor(diffDays / 7);
     return `${weeks}w ago`;
   }
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 }
 
 /**

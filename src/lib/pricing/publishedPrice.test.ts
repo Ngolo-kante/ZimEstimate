@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MANUAL_PRICE_SOURCE, selectPublishedObservation, type PublishedObservation } from './publishedPrice';
+import { latestSupplierObservations, MANUAL_PRICE_SOURCE, selectPublishedObservation, type PublishedObservation } from './publishedPrice';
 
 const now = Date.parse('2026-10-12T12:00:00Z');
 const row = (overrides: Partial<PublishedObservation>): PublishedObservation => ({
@@ -27,4 +27,18 @@ describe('published material price selection', () => {
     ], 'each', 0.11, now);
     expect(published?.id).toBe('valid');
   });
+});
+
+it('counts only the latest valid listing per supplier and location', () => {
+  const quotes = latestSupplierObservations([
+    row({ supplier_name: ' ACME ', price_usd: 0.08 }),
+    row({ supplier_name: 'acme', price_usd: 0.12, scraped_at: '2026-10-12T10:00:00Z' }),
+    { ...row({ supplier_name: 'acme', price_usd: 0.13 }), location: 'Gweru' },
+    row({ supplier_name: 'Other', price_usd: 0.14 }),
+    row({ source_name: MANUAL_PRICE_SOURCE, review_status: 'confirmed' }),
+    row({ unit: 'box' }), row({ price_usd: Infinity }), row({ price_usd: 500 }),
+    row({ scraped_at: 'invalid' }), row({ scraped_at: '2026-12-12' }),
+    row({ scraped_at: '2026-01-01' }),
+  ], 'each', 0.11, now);
+  expect(quotes.map(q => q.price_usd)).toEqual([0.12, 0.13, 0.14]);
 });

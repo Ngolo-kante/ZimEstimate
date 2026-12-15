@@ -7,10 +7,10 @@
       {
         "productId": 3241,
         "name": "Supaset",
-        "priceUsd": 13.8,
-        "statedUnit": "Grade and bag mass unstated",
+        "priceUsd": 16,
+        "statedUnit": "42.5R, bag mass unstated",
         "factor": 1,
-        "reason": "Supaset is a possible structural cement; 42.5R and 50 kg must be confirmed.",
+        "reason": "Checked 15 December 2026. Confirm that the listed price is for a 50 kg bag before matching.",
         "url": "https://www.zbms.co.zw/shop/building-materials/cement/supaset/"
       }
     ],
@@ -56,19 +56,9 @@
     "materialId": "ibr-05-3m",
     "materialName": "IBR Sheets 0.5mm x 3m",
     "ourUnit": "per sheet",
-    "candidates": [
-      {
-        "productId": 5610,
-        "name": "3.6m (12 feet) Galvanized IBR Steel Sheet",
-        "priceUsd": 9.0,
-        "statedUnit": "3.6 m sheet; thickness unstated",
-        "factor": 0.8333333333333333,
-        "reason": "Length scales to 3 m; thickness is a blocking doubt.",
-        "url": "https://www.zbms.co.zw/shop/roofing-materials/roof-coverings/sheets/galvanized/3-6m-12-feet-galvanized-ibr-steel-sheet/"
-      }
-    ],
-    "noGoodMatch": false,
-    "note": ""
+    "candidates": [],
+    "noGoodMatch": true,
+    "note": "ZBMS product 5610 is 0.25 mm thick and 3.6 m long. Look for a 0.5 mm sheet of the specified length."
   },
   {
     "materialId": "durawall-panel",

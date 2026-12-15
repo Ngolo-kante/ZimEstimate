@@ -90,6 +90,7 @@ describe('collector CLI with offline mocked HTTP', () => {
     const { result, summary, calls } = run({ empty: true });
     expect(result.status).toBe(0);
     expect(summary.mapped).toBe(0);
+    expect(result.stderr).toContain('No prices refreshed');
     expect(calls).toHaveLength(1);
   });
   it('requires database credentials outside dry run and still records failure', () => {

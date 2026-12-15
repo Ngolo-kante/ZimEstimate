@@ -399,7 +399,7 @@ export default function MarketplacePage() {
                         <div className="info-item">
                           <span className="info-label">Source</span>
                           <span className={`info-value source ${selectedPriceDetail.source}`}>
-                            {selectedPriceDetail.source === 'scraped' ? 'Live Data' : selectedPriceDetail.source === 'manual' ? 'Updated by ZimEstimate' : 'Static'}
+                            {selectedPriceDetail.source === 'scraped' ? 'Supplier listing' : selectedPriceDetail.source === 'manual' ? 'Updated by ZimEstimate' : 'Reference'}
                           </span>
                         </div>
                         <div className="info-item">
@@ -717,11 +717,11 @@ export default function MarketplacePage() {
                               <div className="price-meta">
                                 <span className={`source-badge ${livePrice.source}`}>
                                   {livePrice.source === 'scraped' ? (
-                                    <><Database size={10} /> Live</>
+                                    <><Database size={10} /> Supplier</>
                                   ) : livePrice.source === 'manual' ? (
                                     <><Info size={10} /> Updated by ZimEstimate</>
                                   ) : (
-                                    <><Info size={10} /> Static</>
+                                    <><Info size={10} /> Reference</>
                                   )}
                                 </span>
                                 <span className="supplier-count">
@@ -825,7 +825,7 @@ export default function MarketplacePage() {
                         <span className="supplier-name">{row.supplierName}</span>
                         <span className="supplier-location">{row.location || 'Location TBD'}</span>
                         <span className={`source-badge ${row.source}`}>
-                          {row.source === 'scraped' ? 'Live' : row.source === 'manual' ? 'Updated by ZimEstimate' : 'Static'}
+                          {row.source === 'scraped' ? 'Supplier' : row.source === 'manual' ? 'Updated by ZimEstimate' : 'Reference'}
                         </span>
                       </div>
                       <div className="comparison-price">

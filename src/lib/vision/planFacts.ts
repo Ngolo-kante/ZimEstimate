@@ -16,8 +16,10 @@ const NUMBER = String.raw`(\d{1,4}(?:[.,]\d{1,2})?)`;
 
 /** "area=90sqm", "Floor area: 120 m²", "TOTAL AREA 145,5 m2", "Gross area = 210 sq m". */
 // Not the stand, roof or a wall: "Stand area 600 m²" is the plot.
-const NOT_THE_HOUSE = String.raw`(?<!\b(?:stand|plot|site|erf|land|yard|garden|paving|roof|wall|window|room)\s*)`;
-const STATED_AREA = new RegExp(String.raw`\b${NOT_THE_HOUSE}(total|gross|floor|plinth|built[\s-]*up|house|building)?\s*(?:floor\s+)?area\s*(?:[:=]|is)?\s*${NUMBER}\s*${AREA_UNIT}(?![a-z])`, 'gi');
+// Check text before the entire match, including labels such as "site total
+// area" and "roof plan area". A lookbehind on "area" alone misses both.
+const OTHER_AREA = /\b(?:stand|plot|site|erf|land|yard|garden|paving|roof|wall|window|room|living|garage|parking|balcony|veranda[h]?)\b(?:[ \t-]+(?:total|gross|floor|plan|surface|covered))*[ \t-]*$/i;
+const STATED_AREA = new RegExp(String.raw`\b(total|gross|floor|plinth|built[\s-]*up|house|building)?\s*(?:floor\s+)?area\s*(?:[:=]|is)?\s*${NUMBER}\s*${AREA_UNIT}(?![a-z])`, 'gi');
 
 /** Smallest and largest whole-house areas worth believing. */
 const MIN_HOUSE_M2 = 20;
@@ -28,15 +30,21 @@ const MAX_HOUSE_M2 = 2000;
  *
  * Room stamps also say "Area: 11.97 m²", so a figure only counts when it is at
  * least as large as the rooms read add up to (less a little for rounding).
- * The largest qualifying figure wins: titles state the whole floor.
+ * Explicit floor labels outrank bare area stamps. Within each group the largest wins.
  */
 export function statedFloorArea(text: string, roomAreaM2: number): number | null {
   let best: number | null = null;
+  let bestPriority = -1;
   for (const match of text.matchAll(STATED_AREA)) {
+    if (OTHER_AREA.test(text.slice(Math.max(0, match.index - 80), match.index))) continue;
     const value = Number(match[2].replace(',', '.'));
     if (!Number.isFinite(value) || value < MIN_HOUSE_M2 || value > MAX_HOUSE_M2) continue;
     if (value < roomAreaM2 * 0.9) continue;
-    if (best === null || value > best) best = value;
+    const priority = match[1] ? 1 : 0;
+    if (priority > bestPriority || (priority === bestPriority && (best === null || value > best))) {
+      best = value;
+      bestPriority = priority;
+    }
   }
   return best;
 }

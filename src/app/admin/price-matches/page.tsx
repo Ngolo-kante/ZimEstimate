@@ -119,6 +119,11 @@ export default function PriceMatchesPage() {
   const noMatch = suggestions.filter(item => matches.find(m => m.material_id === item.materialId)?.status === 'no_match').length;
   return <div className="mx-auto max-w-4xl space-y-5 text-sc-foreground">
     <header><h1 className="text-3xl font-bold">Price matches</h1><p className="mt-2 text-sc-muted-foreground">{confirmed} of {suggestions.length} confirmed · {noMatch} no good match · {suggestions.length - confirmed - noMatch} to check</p></header>
+    {!error && confirmed === 0 && (
+      <p role="status" className="rounded-lg border border-sc-border p-4">
+        No prices can refresh from ZBMS yet. Confirm a product only when its specification and sales unit match the catalogue.
+      </p>
+    )}
     {error && <p role="alert" className="rounded-lg border border-sc-destructive bg-sc-destructive/10 p-4 text-sm text-sc-destructive">{error}</p>}
     <label className="block text-sm font-medium" htmlFor="match-filter">Show matches</label>
     <NativeSelect id="match-filter" value={filter} onChange={e => setFilter(e.target.value)} className="[&_select]:min-h-11">{['All', 'To check', 'Confirmed', 'No good match'].map(value => <NativeSelectOption key={value}>{value}</NativeSelectOption>)}</NativeSelect>

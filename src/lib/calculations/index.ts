@@ -98,13 +98,14 @@ export function estimateDimensions(floorArea: number, roomCount: number): {
   return { perimeter, internalWallLength };
 }
 
-export function estimateVisionWallDimensions(rooms: DetectedRoom[], walls: DetectedWall[]): {
+export function estimateVisionWallDimensions(rooms: DetectedRoom[], walls: DetectedWall[], statedFloorAreaM2?: number): {
   perimeter: number;
   internalWallLength: number;
   noExternalWallsDetected: boolean;
 } {
-  const totalArea = rooms.reduce((sum, room) => sum + room.area, 0);
-  const estimated = estimateDimensions(totalArea, rooms.length);
+  // The outer envelope surrounds the gross footprint, including partitions.
+  const { gross } = planFloorArea(rooms, { statedFloorAreaM2 });
+  const estimated = estimateDimensions(gross, rooms.length);
   // The scanner creates four wall segments per room, so each list is divided
   // by four before it can inform the area-based floor. Labels-only reads mark
   // every room as internal; the external envelope must never become zero.
@@ -1299,7 +1300,7 @@ export function generateBOQ(
 
   // Single-storey finishes stay on the rooms; two storeys use both gross floors.
   const { rooms: roomArea, gross: totalArea } = planFloorArea(rooms, config);
-  const { perimeter: perimeterLength, internalWallLength } = estimateVisionWallDimensions(rooms, walls);
+  const { perimeter: perimeterLength, internalWallLength } = estimateVisionWallDimensions(rooms, walls, totalArea);
   const doubleStorey = config.storeys === 2;
   const upperArea = upperFloorAreaFor(totalArea, config);
   const upperRatio = totalArea > 0 ? upperArea / totalArea : 0;

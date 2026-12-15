@@ -472,6 +472,13 @@ describe('a floor area stated on the plan (2026-11-06)', () => {
     expect(planFloorArea(rooms, {}).gross).toBe(69.5);
   });
 
+  it('uses the stated footprint for the perimeter when the clear rooms exclude walls', () => {
+    // A 14 m by 10 m rectangle matches the estimator’s 1.4:1 fallback shape.
+    const dimensions = estimateVisionWallDimensions(rooms, [], 140);
+    expect(dimensions.perimeter).toBeCloseTo(48, 6);
+    expect(estimateVisionWallDimensions(rooms, [], 50)).toEqual(estimateVisionWallDimensions(rooms, []));
+  });
+
   it('prices the slab and roof on the whole floor, the finishes on the rooms', () => {
     const fromRooms = generateBOQ(rooms, [], config);
     const stated = generateBOQ(rooms, [], { ...config, statedFloorAreaM2: 90 });
@@ -606,7 +613,7 @@ describe('double-storey plan uploads (2026-11-07)', () => {
     expect(slab(smaller, 'rebar-12').quantity).toBe(Math.ceil(45 * 10 * 1.1 / 6));
     expect(slab(smaller, 'sand-river').quantity).toBeCloseTo(45 * 0.15 * 1.05 * 0.5, 1);
     expect(line(upper(smaller), 'brick-common').quantity).toBeLessThan(line(upper(equal), 'brick-common').quantity);
-    const dimensions = estimateVisionWallDimensions(rooms, []);
+    const dimensions = estimateVisionWallDimensions(rooms, [], 90);
     const upperWallNote = line(upper(smaller), 'brick-common').calculationNote;
     const extArea = dimensions.perimeter * Math.sqrt(0.5) * config.wallHeight - (3 * 1.44 + 2 * 1.89);
     expect(upperWallNote).toContain(`${extArea.toFixed(1)}m²`);

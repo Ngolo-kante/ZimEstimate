@@ -14,6 +14,13 @@ describe('statedFloorArea', () => {
     expect(statedFloorArea('Total area is 96 square metres', 80)).toBe(96);
   });
 
+  it('separates the floor from site, roof and secondary area labels', () => {
+    expect(statedFloorArea('Site total area 500m2 floor area 90m2', 80)).toBe(90);
+    expect(statedFloorArea('FLOOR AREA 110m2 ROOF PLAN AREA 160m2', 80)).toBe(110);
+    expect(statedFloorArea('Garage floor area 42m2', 0)).toBeNull();
+    expect(statedFloorArea('Total floor area 110 m² · Area 150 m²', 80)).toBe(110);
+  });
+
   it('ignores a room stamp smaller than the rooms already read', () => {
     expect(statedFloorArea('BEDROOM 1 Area: 11.97 m² KITCHEN Area: 9.5 m²', 85)).toBeNull();
   });

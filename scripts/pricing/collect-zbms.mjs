@@ -12,7 +12,10 @@ const summary = dbUrl && dbKey
   ? await collectZbmsPrices({ dbUrl, dbKey, dryRun })
   : { scrapedAt: new Date().toISOString(), dryRun, mapped: 0, priced: 0, written: 0, autoApproved: [], pending: [],
       materials: [], unpriced: [], failures: ['Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY.'], lowCoverage: false, failed: true };
-if (summary.mapped === 0 && !summary.failed) console.log('No owner-confirmed mappings; nothing to collect.');
+if (summary.mapped === 0 && !summary.failed) {
+  const message = 'No owner-confirmed mappings. No prices refreshed. Review /admin/price-matches.';
+  console.warn(process.env.GITHUB_ACTIONS ? `::warning::${message}` : message);
+}
 for (const row of summary.dryRunRows ?? []) console.log(JSON.stringify(row));
 if (summary.failed) process.exitCode = 1;
 if (zbmsNeedsAlert(summary)) {
