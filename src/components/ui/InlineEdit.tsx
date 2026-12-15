@@ -7,14 +7,16 @@ interface InlineEditProps {
   value: string | number;
   onSave: (value: string | number) => void;
   type?: 'text' | 'number' | 'currency';
+  label?: string;
   placeholder?: string;
   prefix?: string;
   suffix?: string;
   min?: number;
   max?: number;
-  step?: number;
+  step?: number | 'any';
   className?: string;
   disabled?: boolean;
+  preview?: (value: number) => string;
   formatDisplay?: (value: string | number) => string;
 }
 
@@ -22,6 +24,7 @@ export default function InlineEdit({
   value,
   onSave,
   type = 'text',
+  label,
   placeholder = 'Click to edit',
   prefix = '',
   suffix = '',
@@ -30,6 +33,7 @@ export default function InlineEdit({
   step = 1,
   className = '',
   disabled = false,
+  preview,
   formatDisplay,
 }: InlineEditProps) {
   const [isEditing, setIsEditing] = useState(false);
@@ -40,6 +44,13 @@ export default function InlineEdit({
     if (isEditing && inputRef.current) {
       inputRef.current.focus();
       inputRef.current.select();
+      const editor = inputRef.current.closest('.inline-edit-container');
+      if (editor && window.matchMedia('(max-width: 768px)').matches) {
+        const rect = editor.getBoundingClientRect();
+        if (rect.bottom > window.innerHeight - 132 || rect.top < 150) {
+          editor.scrollIntoView({ block: 'center', behavior: 'instant' });
+        }
+      }
     }
   }, [isEditing]);
 
@@ -48,10 +59,14 @@ export default function InlineEdit({
   }, [value]);
 
   const handleSave = () => {
+    if (type !== 'text' && (!editValue.trim() || !inputRef.current?.checkValidity())) {
+      handleCancel();
+      return;
+    }
     const newValue = type === 'number' || type === 'currency'
-      ? parseFloat(editValue) || 0
+      ? Number(editValue)
       : editValue;
-    onSave(newValue);
+    if (newValue !== value) onSave(newValue);
     setIsEditing(false);
   };
 
@@ -87,7 +102,11 @@ export default function InlineEdit({
 
   if (isEditing) {
     return (
-      <div className={`inline-edit-container ${className}`}>
+      <div className={`inline-edit-container ${className}`}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) handleSave();
+        }}
+      >
         <div className="input-wrapper">
           {prefix && <span className="prefix">{prefix}</span>}
           <input
@@ -96,16 +115,18 @@ export default function InlineEdit({
             value={editValue}
             onChange={(e) => setEditValue(e.target.value)}
             onKeyDown={handleKeyDown}
-            onBlur={handleSave}
+            aria-label={label ?? placeholder}
+            inputMode={type === 'text' ? undefined : 'decimal'}
             placeholder={placeholder}
             min={min}
             max={max}
-            step={type === 'currency' ? 0.01 : step}
+            step={type === 'currency' ? 'any' : step}
           />
           {suffix && <span className="suffix">{suffix}</span>}
         </div>
         <div className="actions">
           <button
+            type="button" aria-label="Save change"
             className="action-btn save"
             onClick={handleSave}
             onMouseDown={(e) => e.preventDefault()}
@@ -113,6 +134,7 @@ export default function InlineEdit({
             <Check size={14} weight="bold" />
           </button>
           <button
+            type="button" aria-label="Cancel change"
             className="action-btn cancel"
             onClick={handleCancel}
             onMouseDown={(e) => e.preventDefault()}
@@ -121,14 +143,28 @@ export default function InlineEdit({
           </button>
         </div>
 
+        {preview && editValue.trim() && Number(editValue) >= (min ?? 0) && editValue !== String(value) && (
+          <output>{preview(Number(editValue))}</output>
+        )}
         <style jsx>{`
+          output {
+            width: 100%;
+            white-space: normal;
+            font-size: 14px;
+            color: var(--color-detail-strong);
+            font-variant-numeric: tabular-nums;
+          }
           .inline-edit-container {
             display: inline-flex;
             align-items: center;
             gap: 8px;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+            max-width: 100%;
           }
 
           .input-wrapper {
+            max-width: 100%;
             display: flex;
             align-items: center;
             background: var(--pw-fill-ffffff);
@@ -146,12 +182,13 @@ export default function InlineEdit({
           input {
             border: none;
             outline: none;
-            font-size: inherit;
+            font-size: 16px;
+            min-height: 32px;
             font-weight: inherit;
             color: var(--color-text);
             background: transparent;
-            width: auto;
-            min-width: 60px;
+            width: 9ch;
+            min-width: 0;
             max-width: 200px;
           }
 
@@ -165,8 +202,8 @@ export default function InlineEdit({
           }
 
           .action-btn {
-            width: 24px;
-            height: 24px;
+            width: 44px;
+            height: 44px;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -204,9 +241,11 @@ export default function InlineEdit({
   }
 
   return (
-    <span
+    <button
+      type="button"
+      aria-label={label ? `Edit ${label}, ${displayValue}` : undefined}
       className={`inline-edit-display ${className}`}
-      onClick={() => setIsEditing(true)}
+      onClick={() => { setEditValue(String(value)); setIsEditing(true); }}
     >
       {displayValue || <span className="placeholder">{placeholder}</span>}
       <PencilSimple size={14} className="edit-icon" weight="light" />
@@ -217,6 +256,11 @@ export default function InlineEdit({
           align-items: center;
           gap: 6px;
           cursor: pointer;
+          min-height: 44px;
+          font: inherit;
+          color: inherit;
+          border: none;
+          background: transparent;
           padding: 4px 8px;
           margin: -4px -8px;
           border-radius: var(--radius-md);
@@ -250,6 +294,6 @@ export default function InlineEdit({
           font-style: italic;
         }
       `}</style>
-    </span>
+    </button>
   );
 }

@@ -75,7 +75,7 @@ function ProjectsContent() {
     return (
         <MainLayout fullWidth mobileNavy>
             <div className="projects-list projects-page">
-                <ProjectsHeader canCreateProject={canCreateProject} />
+                <ProjectsHeader empty={!isLoading && !error && !projects.length && !quickItems.length} canCreateProject={canCreateProject} />
                 {/* No portfolio summary until there are saved projects. */}
                 {!isLoading && !error && projects.length + quickItems.length > 0 && <PortfolioStrip projectStats={projectStats} profile={profile} projectCount={projectCount} quickTotal={quickItems.filter(q => q.status !== 'archived').reduce((sum, q) => sum + q.totalUsd, 0)} />}
 

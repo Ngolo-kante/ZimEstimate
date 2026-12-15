@@ -111,7 +111,7 @@ export default function LiveEstimatePanel({ onViewFullBoq }: { onViewFullBoq?: (
       <div className="border-b border-[var(--pw-line-slate-100)] px-5 py-5">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-xs uppercase tracking-widest wiz-text-muted">Total Estimate</p>
+            <p className="text-xs uppercase tracking-widest wiz-text-muted">Total estimate · {laborType === 'materials_labor' ? 'With labour' : 'Excluding labour'}</p>
             <p data-testid="live-total" className="mt-1 text-3xl font-semibold wiz-text-primary">
               {formatAmount(totalUsd, currency, exchangeRate)}
             </p>

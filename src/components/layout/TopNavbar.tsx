@@ -230,6 +230,7 @@ export default function TopNavbar({ showMobileStart = false }: { showMobileStart
                   <Link
                     key={item.href}
                     href={item.href}
+                    aria-current={isActive(item) ? 'page' : undefined}
                     className={`nav-dropdown-link ${isActive(item) ? 'active' : ''}`}
                     onClick={() => setExploreMenuOpen(false)}
                   >

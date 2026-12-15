@@ -272,7 +272,7 @@ export default function StageBOQSection({
                             </div>
                             <div className="meta-row">
                                 <span className="item-badge">
-                                    {isFiltered ? `${filteredItems.length} of ${items.length} items` : `${items.length} items`}
+                                    {isFiltered && `${filteredItems.length} of `}{items.length} {items.length === 1 ? 'item' : 'items'}
                                 </span>
                                 {purchasedCount > 0 && (
                                     <span className="purchased-badge">
@@ -319,6 +319,10 @@ export default function StageBOQSection({
                     </div>
                 </div>
 
+                <div className="stage-mobile-totals">
+                    <span>Estimate <PriceDisplay priceUsd={stageEstimatedTotal} priceZwg={stageEstimatedTotal * exchangeRate} bold /></span>
+                    <span>Actual <PriceDisplay priceUsd={stageActualTotal} priceZwg={stageActualTotal * exchangeRate} bold /></span>
+                </div>
                 <HeightCollapse open={expanded} animate={animateCollapse}>
                     <div className="card-content">
                         <BoqTableToolbar

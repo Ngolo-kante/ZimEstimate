@@ -78,6 +78,7 @@ export default function Sidebar() {
             <li key={item.href}>
               <Link
                 href={item.href}
+                aria-current={isActive(item.href) ? 'page' : undefined}
                 className={`nav-item ${isActive(item.href) ? 'active' : ''}`}
               >
                 <span className="nav-icon">{item.icon}</span>
@@ -95,6 +96,7 @@ export default function Sidebar() {
             <li key={item.href}>
               <Link
                 href={item.href}
+                aria-current={isActive(item.href) ? 'page' : undefined}
                 className={`nav-item ${isActive(item.href) ? 'active' : ''}`}
               >
                 <span className="nav-icon">{item.icon}</span>

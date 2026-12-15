@@ -345,7 +345,7 @@ export default function BuildingDesignSection({ onLaunchRoomBuilder, onPlanPrevi
             <p className="text-sm wiz-text-muted">Both floors together.</p>
           )}
           <p className="text-sm wiz-text-muted">
-            Enter the total internal floor area in square metres. This is the single most important figure for your estimate accuracy.
+            Add the internal floor area of every storey. For example, two floors of 60 m² each give 120 m² in total.
           </p>
         </div>
         <div className="relative max-w-xs">

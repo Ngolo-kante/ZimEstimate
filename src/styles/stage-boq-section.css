@@ -723,7 +723,32 @@
     color: var(--pw-ink-64748b);
 }
 
+.stage-boq .stage-mobile-totals { display: none; }
+
 @media (max-width: 1024px) {
+    .stage-boq.boq-card { overflow: clip; }
+
+    .stage-boq .stage-mobile-totals {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        justify-content: space-between;
+        padding: 10px 12px;
+        border-block: 1px solid var(--color-divider);
+        color: var(--color-detail-strong);
+        background: var(--color-surface);
+        font-size: 14px;
+    }
+
+    @media (min-height: 600px) {
+        .stage-boq.expanded .stage-mobile-totals {
+            position: sticky;
+            top: 66px;
+            z-index: 2;
+        }
+        .stage-boq .compact-field :focus-visible { scroll-margin-top: 156px; }
+    }
+
     .stage-boq .stat-pill {
         display: none;
     }

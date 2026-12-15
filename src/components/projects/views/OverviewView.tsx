@@ -1,5 +1,7 @@
 'use client';
 
+import { formatUsd } from '@/lib/format';
+import { projectMoney } from '@/lib/projects/budgetMath';
 import { currentStageLabel, pendingItemsOf, stageLabels } from '@/lib/projects/listPresentation';
 import Card, { CardHeader, CardTitle } from '@/components/ui/Card';
 import Button from '@/components/ui/Button';
@@ -77,6 +79,12 @@ export default function OverviewView({
 }: OverviewViewProps) {
     const { exchangeRate, formatPrice } = useCurrency();
     const pendingItems = pendingItemsOf(materialItems, purchases);
+    const money = projectMoney({
+        estimateUsd: purchaseStats.estimatedTotal,
+        limitUsd: project.budget_target_usd,
+        spentUsd: purchaseStats.actualSpent,
+    });
+    const balance = money.budgetUsd - money.spentUsd;
     // Same wording and colour as the project's badge on My projects.
     const stageLabel = currentStageLabel(project, stages);
     const stageStatus = /(?:^| · )complete(?:d)?$/i.test(stageLabel) ? 'complete'
@@ -210,18 +218,30 @@ export default function OverviewView({
                             </div>
                             {project.budget_target_usd ? (
                                 <div className="flex flex-wrap justify-between items-center gap-2 py-2 border-b border-border-light">
-                                    <span className="text-sm text-secondary">Your limit</span>
+                                    <span className="text-sm text-secondary">Budget limit</span>
                                     <span className="font-bold text-primary">
                                         {formatPrice(project.budget_target_usd, project.budget_target_usd * exchangeRate)}
                                     </span>
                                 </div>
                             ) : null}
+                            {money.budgetUsd > 0 && (
+                                <div className="flex flex-wrap justify-between items-center gap-2 py-2 border-b border-border-light">
+                                    <span className="text-sm text-secondary">
+                                        {money.basis === 'limit'
+                                            ? balance < 0 ? 'Over budget limit' : 'Budget remaining'
+                                            : balance < 0 ? 'Spent over estimate' : 'Still to fund'}
+                                    </span>
+                                    <strong className={balance < 0 ? 'text-[var(--color-error)]' : 'text-primary'}>
+                                        {formatPrice(Math.abs(balance), Math.abs(balance) * exchangeRate)}
+                                    </strong>
+                                </div>
+                            )}
                             <div className="flex flex-wrap justify-between items-center gap-2 py-2 border-b border-border-light">
-                                <span className="text-sm text-secondary">Est. materials</span>
+                                <span className="text-sm text-secondary">Material lines</span>
                                 <span className="font-medium text-primary">{materialItems.length} items</span>
                             </div>
                             <div className="flex flex-wrap justify-between items-center gap-2 py-2 border-b border-border-light">
-                                <span className="text-sm text-secondary">Completion</span>
+                                <span className="text-sm text-secondary">Material items purchased</span>
                                 <span className="font-medium text-primary">{completionRate}%</span>
                             </div>
 
@@ -247,6 +267,23 @@ export default function OverviewView({
                             New market prices detected for {priceUpdatePreview}.
                             Applying updates will change your estimated totals.
                         </p>
+                        <details className="mt-3 text-sm">
+                            <summary className="cursor-pointer py-3 font-semibold">Compare market rates (USD)</summary>
+                            <ul className="divide-y divide-border-light">
+                                {priceUpdates.map(update => {
+                                    const date = new Date(update.lastUpdated);
+                                    return <li key={update.itemId} className="py-2">
+                                        <strong>{update.materialName}</strong>
+                                        <p className="tabular-nums">
+                                            {update.currentPriceUsd > 0 ? formatUsd(update.currentPriceUsd) : 'Unpriced'}
+                                            {' → '}{formatUsd(update.newPriceUsd)}
+                                        </p>
+                                        <p className="text-secondary">{!update.lastUpdated || Number.isNaN(date.getTime()) ? 'Date unavailable'
+                                            : 'Market rate updated ' + date.toLocaleDateString('en-GB', { dateStyle: 'medium', timeZone: 'Africa/Harare' })}</p>
+                                    </li>;
+                                })}
+                            </ul>
+                        </details>
                         <div className="mt-3 flex flex-wrap gap-2">
                             <Button size="sm" variant="secondary" onClick={onIgnorePriceUpdates}>
                                 Ignore

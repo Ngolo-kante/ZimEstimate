@@ -184,11 +184,18 @@ export function useProjectData(projectId: string, setActiveTab: SetActiveTab) {
 
             if (changesItemTotal(updates)) {
                 const newTotal = sumItemTotals(updatedItems);
-                await updateProject(projectId, {
+                const { error: totalError } = await updateProject(projectId, {
                     total_usd: newTotal,
                     total_zwg: newTotal * exchangeRate,
                 });
+                if (totalError) {
+                    showError('Item saved, but the project total could not be updated.');
+                    return;
+                }
                 setProject(prev => prev ? { ...prev, total_usd: newTotal, total_zwg: newTotal * exchangeRate } : prev);
+            }
+            if ('actual_quantity' in updates || 'quantity' in updates || 'actual_price_usd' in updates) {
+                success('BOQ line saved');
             }
         }
     };

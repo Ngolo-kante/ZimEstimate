@@ -74,15 +74,15 @@ test.describe('BOQ Live Estimator', () => {
 
     await expect(page.getByRole('heading', { name: 'Review your BOQ and pricing' }))
       .toBeVisible({ timeout: 10000 });
-    await expect(page.getByRole('button', { name: 'BOQ & Pricing' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Compliance' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Documents' })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Substructure & Foundation Table' })).toBeVisible();
+    await expect(page.getByText('Compliance checklist', { exact: true })).toBeVisible();
+    await expect(page.getByText('Project documents', { exact: true })).toBeVisible();
     await expect(page.getByText('Grand Total Baseline', { exact: true })).toBeVisible();
 
-    await page.getByRole('button', { name: 'Compliance' }).click();
+    await page.getByText('Compliance checklist', { exact: true }).click();
     await expect(page.getByText('Pre-Construction Checklist')).toBeVisible();
 
-    await page.getByRole('button', { name: 'Documents' }).click();
+    await page.getByText('Project documents', { exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Save your project to add documents' })).toBeVisible();
   });
 
@@ -150,8 +150,8 @@ test.describe('BOQ Live Estimator', () => {
 
     await expect(page.getByRole('heading', { name: 'Review your BOQ and pricing' }))
       .toBeVisible({ timeout: 10000 });
-    await expect(page.getByRole('button', { name: 'Compliance' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Documents' })).toBeVisible();
+    await expect(page.getByText('Compliance checklist', { exact: true })).toBeVisible();
+    await expect(page.getByText('Project documents', { exact: true })).toBeVisible();
 
     const firstRow = page.locator('.boq-table tbody tr').first();
     await firstRow.locator('button.material-name').click();

@@ -61,6 +61,7 @@ export default function BoqItemRow({
 }: BoqItemRowProps) {
     const { formatPrice, exchangeRate } = useCurrency();
     const averagePrice = Number(item.unit_price_usd);
+    const hasActualPrice = item.actual_price_usd != null || averagePrice > 0;
     const actualPrice = Number(item.actual_price_usd ?? item.unit_price_usd);
     const estimatedQty = Number(item.quantity);
     const actualQty = Number(item.actual_quantity ?? item.quantity);
@@ -111,9 +112,12 @@ export default function BoqItemRow({
             {visibleColumns.actualPrice && (
                 <td data-label="Actual price" className="col-price text-right">
                     <InlineEdit
-                        value={actualPrice}
+                        label={`Actual price for ${item.material_name} in USD`}
+                        min={0}
+                        value={hasActualPrice ? actualPrice : ''}
+                        preview={price => `Line total · ${hasActualPrice ? formatUsd(lineTotalUsd) : 'Unpriced'} → ${formatUsd(price * actualQty)}`}
                         type="currency"
-                        formatDisplay={(value) => Number(value) > 0 ? formatUsd(Number(value)) : 'No price yet'}
+                        formatDisplay={(value) => hasActualPrice ? formatUsd(Number(value)) : 'Add a price'}
                         prefix="$"
                         onSave={(val) => handleActualPriceUpdate(item, Number(val))}
                         className="price-edit"
@@ -134,7 +138,11 @@ export default function BoqItemRow({
             {visibleColumns.qty && (
                 <td data-label="Qty (est)" className="col-qty text-right">
                     <InlineEdit
-                        value={Number(item.quantity)}
+                        label={`Estimated quantity of ${item.material_name} in ${item.unit}`}
+                        min={0}
+                        step="any"
+                        preview={averagePrice > 0 ? qty => `Estimate · ${formatUsd(estimatedTotal)} → ${formatUsd(qty * averagePrice)}` : undefined}
+                        value={estimatedQty}
                         type="number"
                         formatDisplay={(value) => formatQuantity(Number(value), item.unit)}
                         suffix={` ${item.unit}`}
@@ -146,7 +154,11 @@ export default function BoqItemRow({
             {visibleColumns.actualQty && (
                 <td data-label="Actual qty" className="col-qty text-right">
                     <InlineEdit
-                        value={Number(item.actual_quantity ?? item.quantity)}
+                        label={`Actual quantity of ${item.material_name} in ${item.unit}`}
+                        min={0}
+                        step="any"
+                        preview={hasActualPrice ? qty => `Line total · ${formatUsd(lineTotalUsd)} → ${formatUsd(qty * actualPrice)}` : undefined}
+                        value={actualQty}
                         type="number"
                         formatDisplay={(value) => formatQuantity(Number(value), item.unit)}
                         suffix={` ${item.unit}`}
@@ -169,7 +181,7 @@ export default function BoqItemRow({
             {visibleColumns.actualTotal && (
                 <td data-label="Actual total" className="col-total text-right">
                     <div className="line-total">
-                        {actualPrice > 0 ? <PriceDisplay priceUsd={lineTotalUsd} priceZwg={lineTotalZwg} bold /> : <span className="muted">No price yet</span>}
+                        {hasActualPrice ? <PriceDisplay priceUsd={lineTotalUsd} priceZwg={lineTotalZwg} bold /> : <span className="muted">No price yet</span>}
                     </div>
                 </td>
             )}
@@ -253,8 +265,8 @@ export default function BoqItemRow({
       <tr className="boq-mobile-row"><td colSpan={20}>
         <Collapsible className="compact-row">
           <CollapsibleTrigger className="compact-trigger">
-            <span className="compact-copy"><strong>{item.material_name}</strong><span>{formatQuantity(actualQty)} {item.unit} × {actualPrice > 0 ? formatPrice(actualPrice, actualPrice * exchangeRate) : 'No price yet'}</span></span>
-            <span className="compact-end"><strong>{actualPrice > 0 ? formatPrice(lineTotalUsd, lineTotalZwg) : 'No price yet'}</strong><Badge className="item-status-pill" data-status={getStatusConfig(rowStatus).className}>{getStatusConfig(rowStatus).label}</Badge></span>
+            <span className="compact-copy"><strong>{item.material_name}</strong><span>{formatQuantity(actualQty)} {item.unit} × {hasActualPrice ? formatPrice(actualPrice, actualPrice * exchangeRate) : 'No price yet'}</span></span>
+            <span className="compact-end"><strong>{hasActualPrice ? formatPrice(lineTotalUsd, lineTotalZwg) : 'No price yet'}</strong><Badge className="item-status-pill" data-status={getStatusConfig(rowStatus).className}>{getStatusConfig(rowStatus).label}</Badge></span>
           </CollapsibleTrigger>
           <CollapsibleContent className="compact-details">
             {Children.map(cells.props.children, cell => isValidElement<{ children: ReactNode; 'data-label'?: string }>(cell) ? <div className="compact-field"><span>{cell.props['data-label']}</span><div>{cell.props.children}</div></div> : null)}

@@ -27,10 +27,12 @@ export default function ContinuePanel({ project, stages, items, purchases, profi
             <div className="continue-grid">
                 <div className="continue-main">
                     <p className="continue-label">Continue your build</p>
-                    <h2>{project.name}</h2>
+                    <h2><Link href={`/projects/${project.id}`}>{project.name}</Link></h2>
                     <p className="continue-location">{shortLocation(project.location)}</p>
                     <StageBadge project={project} stages={stages} />
-                    <div className="continue-spend"><p><strong>{formatUsd(spent, { wholeDollars: true })}</strong> spent of <strong>{formatUsd(estimate, { wholeDollars: true })}</strong></p><span>{Math.round(percent)}%</span></div>
+                    <div className="continue-spend"><p><strong>{formatUsd(spent, { wholeDollars: true })}</strong> spent of <strong>{formatUsd(estimate, { wholeDollars: true })}</strong></p><span>{spent > estimate && estimate > 0
+                        ? `${formatUsd(spent - estimate)} over estimate`
+                        : estimate > 0 ? `${Math.round(percent)}%` : 'No estimate'}</span></div>
                     <div className="continue-progress" role="progressbar" aria-label="Spent against the estimate" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)} aria-valuetext={`${formatUsd(spent, { wholeDollars: true })} of ${formatUsd(estimate, { wholeDollars: true })}`}><div style={{ width: `${percent}%` }} /></div>
                 </div>
                 <div className="continue-next">

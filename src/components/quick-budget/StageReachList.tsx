@@ -59,6 +59,7 @@ export default function StageReachList({ rows, lines, onStatusChange }: {
   onStatusChange?: (id: StageId, status: StageStatus) => void;
 }) {
   const firstShort = rows.find((row) => row.status === 'build' && !row.affordable)?.id ?? null;
+  const lastCovered = rows.filter(row => row.status === 'build' && row.affordable && row.stageCostUsd > 0).at(-1);
   const buildCount = rows.filter((row) => row.status === 'build').length;
   const [open, setOpen] = useState<Set<string>>(() => new Set(firstShort ? [firstShort] : []));
 
@@ -73,7 +74,7 @@ export default function StageReachList({ rows, lines, onStatusChange }: {
     <ol className="stages">
       {rows.map((row) => {
         const leftToAddLater = row.status === 'build' && row.stageCostUsd === 0;
-        const pct = Math.max(0, Math.min(100, Math.round(row.coveragePercent)));
+        const pct = Math.max(0, Math.min(row.affordable ? 100 : 99, Math.round(row.coveragePercent)));
         // An emptied stage has nothing to cover, so it gets no coverage badge.
         const state = row.status === 'built' ? 'built' : row.status === 'skip' || leftToAddLater ? 'later' : row.affordable ? 'covered' : pct > 0 ? 'partial' : 'short';
         const stageLines = lines
@@ -90,7 +91,7 @@ export default function StageReachList({ rows, lines, onStatusChange }: {
                 {state === 'covered' || state === 'built' ? <CheckCircle size={20} weight="fill" /> : state === 'partial' ? <CircleHalf size={20} weight="fill" /> : <Circle size={20} />}
               </span>
               <span className="copy">
-                <span className="name">{row.label}</span>
+                <span className="name">{row.label}{firstShort && row === lastCovered && ' · Funded through here'}</span>
                 <span className="summary">{STAGE_SUMMARY[row.id] ?? ''}</span>
               </span>
               <span className="figures">

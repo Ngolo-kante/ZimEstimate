@@ -1,5 +1,6 @@
 'use client';
 
+import { savingsGap } from '@/lib/estimators/savingsGap';
 import Switch from '@/components/ui/Switch';
 
 import { useEffect, useMemo, useState } from 'react';
@@ -89,6 +90,8 @@ export default function QuickBudgetPage() {
   // Starts empty: a budget arrives from the link (the home page passes what
   // was typed there) or the person types or taps one. A pre-filled $15,000
   // looked like an answer nobody had given.
+  const [savings, setSavings] = useState('');
+  const [baseline, setBaseline] = useState<{ total: number; choices: Record<string, string> } | null>(null);
   const [budgetInput, setBudgetInput] = useState('');
   const [floorAreaInput, setFloorAreaInput] = useState(String(HOUSE_DEFAULTS.area));
   const [locationType, setLocationType] = useState<(typeof locationOptions)[number]['id']>(HOUSE_DEFAULTS.location);
@@ -106,8 +109,6 @@ export default function QuickBudgetPage() {
   const [addLater, setAddLater] = useState<AddLaterId[]>([]);
   const [stageStatus, setStageStatus] = useState<Partial<Record<StageId, StageStatus>>>({});
   const [buildProfile, setBuildProfile] = useState<(typeof profileOptions)[number]['id']>(HOUSE_DEFAULTS.profile);
-  const [stageEstimate, setStageEstimate] = useState<ReturnType<typeof estimateStageReach> | null>(null);
-  const [isCalculating, setIsCalculating] = useState(false);
   const [isSavingProject, setIsSavingProject] = useState(false);
   const [isGeneratingBOQ, setIsGeneratingBOQ] = useState(false);
   // Which budget the user is checking. The house estimator was the only one
@@ -180,7 +181,7 @@ export default function QuickBudgetPage() {
       ? 'Enter a valid budget amount in USD.'
       : '',
     area: !floorAreaInput || !Number.isFinite(parsedArea) || parsedArea <= 0
-      ? 'Enter a valid floor-plan size in m2.'
+      ? 'Enter a valid floor area in m².'
       : '',
   };
 
@@ -232,35 +233,23 @@ export default function QuickBudgetPage() {
     );
   }, [countedItems]);
 
-  useEffect(() => {
-    if (estimatorErrors.budget || estimatorErrors.area) {
-      setStageEstimate(null);
-      setIsCalculating(false);
-      return;
-    }
-
-    setIsCalculating(true);
-    const timer = window.setTimeout(() => {
-      const result = estimateStageReach({
-        budgetUsd: parsedBudget,
-        floorAreaM2: parsedArea,
-        storeys,
-        locationType,
-        brickTypes: [brickType],
-        roofCovering,
-        roofShape,
-        includeLabor,
-        laborRates,
-        stageStatus,
-        addLater,
-        wallHeightM: selectedProfile.config.wallHeightM,
-        cementTypes: [selectedProfile.config.cementType],
-      });
-      setStageEstimate(result);
-      setIsCalculating(false);
-    }, 520);
-
-    return () => window.clearTimeout(timer);
+  const stageEstimate = useMemo(() => {
+    if (estimatorErrors.budget || estimatorErrors.area) return null;
+    return estimateStageReach({
+      budgetUsd: parsedBudget,
+      floorAreaM2: parsedArea,
+      storeys,
+      locationType,
+      brickTypes: [brickType],
+      roofCovering,
+      roofShape,
+      includeLabor,
+      laborRates,
+      stageStatus,
+      addLater,
+      wallHeightM: selectedProfile.config.wallHeightM,
+      cementTypes: [selectedProfile.config.cementType],
+    });
   }, [
     estimatorErrors.area,
     estimatorErrors.budget,
@@ -295,7 +284,27 @@ export default function QuickBudgetPage() {
       high: councilFeesTotal({ floorArea, density: 'high', doubleStorey: storeys === 2 }),
     };
   }, [floorAreaInput, storeys]);
-  const overallPercent = stageEstimate ? Math.round(stageEstimate.coveragePercent) : 0;
+  const gap = nextLockedStage && stageEstimate
+    ? Math.max(0, nextLockedStage.cumulativeCostUsd - stageEstimate.budgetUsd)
+    : 0;
+  const remaining = savingsGap(gap, savings);
+  const choices: Record<string, string> = {
+    Area: parsedArea + ' m²',
+    Floors: HOUSE_FLOOR_LABELS[storeys],
+    Location: locationLabel,
+    Build: selectedProfile.label,
+    Bricks: HOUSE_BRICK_LABELS[brickType],
+    Shape: ROOF_SHAPES[roofShape].label,
+    Covering: ROOF_COVERINGS[roofCovering].label,
+    Labour: includeLabor ? 'Included' : 'Excluded',
+    Stages: stageEstimate?.rows.filter(row => row.status === 'build').map(row => row.label).join(', ') || 'None',
+    Extras: stageEstimate?.addLater.filter(item => item.included).map(item => item.label).join(', ') || 'None',
+  };
+  const changedChoices = Object.keys(choices).filter(key => baseline && choices[key] !== baseline.choices[key]);
+  const difference = stageEstimate && baseline ? Math.round(stageEstimate.estimatedTotalUsd) - Math.round(baseline.total) : 0;
+  const overallPercent = stageEstimate
+    ? Math.min(stageEstimate.budgetUsd < stageEstimate.estimatedTotalUsd ? 99 : 100, Math.round(stageEstimate.coveragePercent))
+    : 0;
   const buildStageCount = stageEstimate?.rows.filter((stage) => stage.status === 'build').length ?? 0;
   const affordableStageCount = stageEstimate?.rows.filter((stage) => stage.status === 'build' && stage.affordable).length ?? 0;
   const setStatus = (id: StageId, status: StageStatus) =>
@@ -429,7 +438,7 @@ export default function QuickBudgetPage() {
       `Budget: $${Math.round(parsedBudget).toLocaleString()}`,
       `Floor Area: ${parsedArea} m2`,
       `Location: ${locationLabel}`,
-      `Coverage: ${Math.round(stageEstimate.coveragePercent)}%`,
+      `Coverage: ${overallPercent}%`,
       `Likely Reach: ${stageEstimate.reachableStageLabel}`,
     ].join('\n');
 
@@ -647,17 +656,6 @@ export default function QuickBudgetPage() {
                 />
               </div>
 
-              <div className="mobile-budget-headline" aria-live="polite" aria-atomic="true">
-                {estimatorErrors.budget ? <p>Enter your budget to see how far it goes.</p>
-                  : estimatorErrors.area ? <p>Enter a floor plan size to calculate your coverage.</p>
-                  : isCalculating ? <p>Updating budget coverage…</p>
-                  : stageEstimate ? <>
-                    <strong>{overallPercent}% of your build covered</strong>
-                    <p>{affordableStageCount} of {buildStageCount} stages · {formatUsd(stageEstimate.estimatedTotalUsd)} to move in</p>
-                    <a href="#budget-results">View full results</a>
-                  </> : null}
-              </div>
-
               <div className="presets">
                 {['10000', '15000', '25000', '40000'].map((value) => (
                   <button
@@ -672,7 +670,7 @@ export default function QuickBudgetPage() {
               </div>
 
               <div className="field">
-                <label htmlFor="area-input">Floor Plan Size (m2)</label>
+                <label htmlFor="area-input">Total floor area (m²)</label>
                 <Input
                   id="area-input"
                   type="number"
@@ -684,6 +682,18 @@ export default function QuickBudgetPage() {
                   error={estimatorErrors.area || undefined}
                 />
               </div>
+            </div>
+
+            <div className="mobile-budget-headline" aria-live="polite" aria-atomic="true">
+              {estimatorErrors.budget ? <p>Enter your budget to see how far it goes.</p>
+                : estimatorErrors.area ? <p>Enter the floor area to see your estimate.</p>
+                : stageEstimate ? <>
+                  <div>
+                    <strong>{formatUsd(stageEstimate.estimatedTotalUsd)} estimated</strong>
+                    <p>{overallPercent}% covered · {includeLabor ? 'With labour' : 'Materials only'}</p>
+                  </div>
+                  <a href="#budget-results">View full results</a>
+                </> : null}
             </div>
 
             <div className="panel-card">
@@ -702,6 +712,7 @@ export default function QuickBudgetPage() {
                     onClick={() => setRoofShape(id)}
                     title={option.description}
                   >
+                    {roofShape === id && <span className="selected-check" aria-hidden="true"><Check size={16} weight="bold" /></span>}
                     <RoofShapeIcon shape={id} className="roof-icon" />
                     <span>{option.label}</span>
                   </button>
@@ -718,6 +729,7 @@ export default function QuickBudgetPage() {
                     onClick={() => setRoofCovering(id)}
                     title={option.description}
                   >
+                    {roofCovering === id && <span className="selected-check" aria-hidden="true"><Check size={16} weight="bold" /></span>}
                     <RoofProfileIcon covering={id} className="roof-icon" />
                     <span>{option.label}</span>
                   </button>
@@ -725,10 +737,10 @@ export default function QuickBudgetPage() {
               </div>
             </div>
 
-            <div className="panel-card">
-              <div className="section-head">
-                <h2>Assumptions</h2>
-              </div>
+            <details className="panel-card assumptions">
+              <summary>Assumptions
+                <span>{includeLabor ? 'With labour' : 'Materials only'} · {locationLabel} · {HOUSE_FLOOR_LABELS[storeys]} · {HOUSE_BRICK_LABELS[brickType]} · {selectedProfile.label}</span>
+              </summary>
 
               <div className="assumption">
                 <span className="assumption-label">Labour</span>
@@ -815,7 +827,7 @@ export default function QuickBudgetPage() {
                       className={brickType === brick ? 'on' : ''}
                       onClick={() => { setBrickType(brick); setBrickChosen(true); }}
                     >
-                      {HOUSE_BRICK_LABELS[brick]}
+                      {brickType === brick && <Check size={15} weight="bold" aria-hidden="true" />} {HOUSE_BRICK_LABELS[brick]}
                     </button>
                   ))}
                 </div>
@@ -842,21 +854,11 @@ export default function QuickBudgetPage() {
                 </div>
                 <small>{selectedProfile.hint}</small>
               </div>
-            </div>
+            </details>
           </div>
 
           <div className="results-panel" id="budget-results">
-            {isCalculating ? (
-              <div className="loading-card">
-                <div className="loader" />
-                <p>Recomputing stage reach...</p>
-                <div className="loading-lines">
-                  <span />
-                  <span />
-                  <span />
-                </div>
-              </div>
-            ) : stageEstimate ? (
+            {stageEstimate ? (
               <>
                 <div className="result-top">
                   <div className="ring-col">
@@ -893,14 +895,41 @@ export default function QuickBudgetPage() {
                   </div>
                 </div>
 
-                {/* The shortfall, not the next stage's full price: "Next stage
-                    gap: $4,669" read as $4,669 missing when the budget already
-                    covered three quarters of it. */}
                 <div className="guidance">
-                  {nextLockedStage
-                    ? <>Your budget covers {affordableStageCount} of the {buildStageCount}{buildStageCount < 5 ? ' stages still to build' : ' stages'}. About <strong>{formatUsd(nextLockedStage.stageCostUsd * (1 - Math.min(100, nextLockedStage.coveragePercent) / 100))}</strong> more finishes {nextLockedStage.label}{stageEstimate.estimatedTotalUsd - stageEstimate.budgetUsd > nextLockedStage.stageCostUsd * (1 - Math.min(100, nextLockedStage.coveragePercent) / 100) + 1 ? <>, and {formatUsd(stageEstimate.estimatedTotalUsd - stageEstimate.budgetUsd)} to move in</> : ''}.</>
-                    : <>Your budget covers every stage{stageEstimate.budgetUsd > stageEstimate.estimatedTotalUsd ? <>, with about <strong>{formatUsd(stageEstimate.budgetUsd - stageEstimate.estimatedTotalUsd)}</strong> to spare</> : ''}.</>}
+                  {nextLockedStage ? <>
+                    <strong>About {formatUsd(Math.ceil(gap))} more to finish {nextLockedStage.label}</strong>
+                    <details className="savings">
+                      <summary>Try extra savings</summary>
+                      <label htmlFor="extra-savings">Extra savings beyond this budget (USD)</label>
+                      <Input id="extra-savings" type="number" min="0" step="0.01" inputMode="decimal"
+                        value={savings} placeholder="0" onChange={event => setSavings(event.target.value)} />
+                      <p aria-live="polite">{remaining === null ? 'Enter zero or a positive amount.'
+                        : remaining > 0 ? formatUsd(Math.ceil(remaining)) + ' still needed for ' + nextLockedStage.label
+                          : 'These savings cover ' + nextLockedStage.label + '.'}</p>
+                      <small>For this page only. Your budget stays unchanged.</small>
+                    </details>
+                  </> : buildStageCount === 0 ? 'No stages selected to build.'
+                    : <>Your budget covers every selected stage{stageEstimate.budgetUsd > stageEstimate.estimatedTotalUsd ? <>, with about <strong>{formatUsd(stageEstimate.budgetUsd - stageEstimate.estimatedTotalUsd)}</strong> to spare</> : ''}.</>}
                 </div>
+
+                <section className="comparison" aria-label="Compare estimates">
+                  {baseline ? <>
+                    <div className="comparison-values">
+                      <div>Kept estimate<strong>{formatUsd(baseline.total)}</strong></div>
+                      <div>Current estimate<strong>{formatUsd(stageEstimate.estimatedTotalUsd)}</strong></div>
+                    </div>
+                    <p role="status">{difference === 0 ? 'Same rounded total' : formatUsd(Math.abs(difference)) + (difference > 0 ? ' more' : ' less')}</p>
+                    {changedChoices.some(key => ['Labour', 'Stages', 'Extras'].includes(key)) &&
+                      <strong>These estimates cover different work.</strong>}
+                    {changedChoices.map(key => <p key={key}>{key} · {baseline.choices[key]} → {choices[key]}</p>)}
+                    <Button variant="secondary" onClick={() => setBaseline(null)}>Clear comparison</Button>
+                  </> : <>
+                    <Button variant="secondary" onClick={() => setBaseline({ total: stageEstimate.estimatedTotalUsd, choices })}>
+                      Keep this estimate
+                    </Button>
+                    <p>Compare totals as you change options. Resets on reload.</p>
+                  </>}
+                </section>
 
                 <StageReachList rows={stageEstimate.rows} lines={detailedItems} onStatusChange={setStatus} />
 
@@ -1009,10 +1038,31 @@ export default function QuickBudgetPage() {
         .mobile-budget-headline { display: none; }
         #budget-results { scroll-margin-top: 100px; }
         @media (max-width: 767px) {
-          .mobile-budget-headline { display: block; margin: 12px 0; padding: 12px; border: 1px solid var(--color-border-dark); border-radius: 12px; background: var(--color-surface-subtle); color: var(--color-text); font-size: 14px; }
-          .mobile-budget-headline p { margin: 4px 0; }
-          .mobile-budget-headline a { display: inline-flex; align-items: center; min-height: 44px; color: var(--color-info-fg); text-decoration: underline; }
+          .mobile-budget-headline {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 8px 12px;
+            min-height: 72px;
+            background: var(--studio-steel);
+            color: var(--studio-ink);
+            border-radius: 12px;
+            font-size: 14px;
+            font-variant-numeric: tabular-nums;
+          }
+          .mobile-budget-headline strong { font-size: 17px; color: var(--studio-ink); }
+          .mobile-budget-headline p { margin: 0; color: var(--studio-muted); }
+          .mobile-budget-headline a { display: flex; align-items: center; min-height: 44px; max-width: 78px; color: var(--studio-brass); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
         }
+        @media (max-width: 767px) and (min-height: 600px) {
+          .mobile-budget-headline { position: sticky; top: 52px; z-index: 2; }
+          .control-panel :global(:focus-visible) { scroll-margin-top: 172px; }
+        }
+        .assumptions > summary { cursor: pointer; min-height: 44px; font-weight: 700; }
+        .assumptions > summary span { display: block; margin-top: 4px; font-size: 14px; font-weight: 400; }
+        .roof-choice { position: relative; }
+        .selected-check { position: absolute; top: 4px; right: 4px; }
 
         .explorer-panel {
           position: relative;
@@ -1223,7 +1273,7 @@ export default function QuickBudgetPage() {
 
         .segmented button.on {
           border-color: var(--color-focus-ring);
-          background: var(--color-info-bg);
+          background: var(--color-selected-surface);
           color: var(--color-budget-selected-text);
           box-shadow: 0 0 0 1px var(--color-focus-ring);
         }
@@ -1335,6 +1385,7 @@ export default function QuickBudgetPage() {
         }
 
         .preset {
+          min-height: 44px;
           border: 1px solid color-mix(in srgb, var(--color-disabled) 40%, transparent);
           border-radius: 999px;
           background: var(--color-surface-raised);
@@ -1467,6 +1518,7 @@ export default function QuickBudgetPage() {
           gap: 8px;
         }
         .roof-shapes {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
           margin-bottom: 10px;
         }
         .roof-choice {
@@ -1488,7 +1540,7 @@ export default function QuickBudgetPage() {
         }
         .roof-choice.selected {
           border-color: var(--color-focus-ring);
-          background: var(--color-info-bg);
+          background: var(--color-selected-surface);
           color: var(--color-budget-selected-text);
           box-shadow: 0 0 0 1px var(--color-focus-ring);
         }
@@ -1569,6 +1621,13 @@ export default function QuickBudgetPage() {
           line-height: 1.5;
           color: var(--color-detail);
         }
+        .comparison { padding: 4px 0 16px; font-size: 14px; overflow-wrap: anywhere; }
+        .comparison-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        .comparison-values strong { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+        .comparison p, .savings p { margin: 6px 0; }
+        .comparison p[role="status"] { font-weight: 700; }
+        .savings summary { cursor: pointer; line-height: 44px; text-decoration: underline; }
+        .savings label { display: block; margin-bottom: 6px; }
         .guidance {
           border-radius: 12px;
           padding: 11px 14px;
@@ -1627,63 +1686,6 @@ export default function QuickBudgetPage() {
           max-width: 430px;
         }
 
-        .loading-card {
-          min-height: 280px;
-          border-radius: 14px;
-          border: 1px solid color-mix(in srgb, var(--color-disabled) 30%, transparent);
-          background: color-mix(in srgb, var(--color-surface-subtle) 94%, transparent);
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-          gap: 12px;
-          text-align: center;
-          padding: 18px;
-        }
-
-        .loading-card p {
-          margin: 0;
-          font-size: 0.9rem;
-          color: var(--color-text-muted);
-          font-weight: 600;
-        }
-
-        .loader {
-          width: 36px;
-          height: 36px;
-          border-radius: 50%;
-          border: 3px solid color-mix(in srgb, var(--color-disabled) 34%, transparent);
-          border-top-color: var(--color-focus-ring);
-          animation: spin 0.82s linear infinite;
-        }
-
-        .loading-lines {
-          width: min(360px, 100%);
-          display: grid;
-          gap: 8px;
-        }
-
-        .loading-lines span {
-          display: block;
-          height: 10px;
-          border-radius: 999px;
-          background: linear-gradient(90deg, color-mix(in srgb, var(--color-divider) 95%, transparent), color-mix(in srgb, var(--color-surface-quiet) 95%, transparent), color-mix(in srgb, var(--color-divider) 95%, transparent));
-          background-size: 220% 100%;
-          animation: none;
-        }
-
-        @keyframes spin {
-          to {
-            transform: rotate(360deg);
-          }
-        }
-
-
-
-
-
-
-
         @media (max-width: 1120px) {
           .workspace-grid {
             grid-template-columns: 1fr;
@@ -1740,10 +1742,7 @@ export default function QuickBudgetPage() {
           }
         }
 
-                @media (prefers-reduced-motion: reduce) {
-                    @keyframes spin { from { opacity: .5; } to { opacity: 1; } }
-                }
-            `}</style>
+      `}</style>
     </MainLayout>
   );
 }
