@@ -7,6 +7,7 @@ import {
   ArrowClockwise,
   ArrowRight,
   FilePdf,
+  Files,
   FolderOpen,
   PencilSimpleLine,
   Ruler,
@@ -30,6 +31,10 @@ interface PlanRecoveryProps {
   onChooseFile: () => void;
   onMarkRooms: () => void;
   onEnterArea: (floorAreaM2: number) => void;
+  /** The page of the uploaded PDF that was read, and how many it has; null for a picture. */
+  pdfPage?: { page: number; pages: number } | null;
+  /** Opens the page chooser, to read another page of the same PDF. */
+  onChoosePage?: () => void;
 }
 
 const TITLES: Record<PlanFailureCode, string> = {
@@ -55,7 +60,7 @@ const BODIES: Partial<Record<PlanFailureCode, string>> = {
   unreadable: 'The drawing may be too small or too faint to read. You can still get your estimate from it.',
 };
 
-export default function PlanRecovery({ failure, fileName, planImageUrl, onRetry, onChooseFile, onMarkRooms, onEnterArea }: PlanRecoveryProps) {
+export default function PlanRecovery({ failure, fileName, planImageUrl, onRetry, onChooseFile, onMarkRooms, onEnterArea, pdfPage = null, onChoosePage }: PlanRecoveryProps) {
   const reduceMotion = useReducedMotion();
   const headingId = useId();
   const areaId = useId();
@@ -64,7 +69,7 @@ export default function PlanRecovery({ failure, fileName, planImageUrl, onRetry,
   const [area, setArea] = useState(statedArea ? String(statedArea) : '');
   const [areaError, setAreaError] = useState<string | null>(null);
 
-  const { primary, others } = recoveryActions(failure.code, { sheet: failure.sheet, canShowPlan: planImageUrl !== null });
+  const { primary, others } = recoveryActions(failure.code, { sheet: failure.sheet, canShowPlan: planImageUrl !== null, pdfPages: onChoosePage ? pdfPage?.pages : undefined });
   const offered = [primary, ...others];
 
   const submitArea = (event: FormEvent<HTMLFormElement>) => {
@@ -78,7 +83,8 @@ export default function PlanRecovery({ failure, fileName, planImageUrl, onRetry,
     onEnterArea(value);
   };
 
-  const chooseLabel = failure.code === 'not_floor_plan' ? 'Choose the floor plan page' : failure.code === 'too_large' ? 'Choose a smaller file' : 'Choose another file';
+  const pageOffered = offered.includes('choose_page');
+  const chooseLabel = failure.code === 'not_floor_plan' && !pageOffered ? 'Choose the floor plan page' : failure.code === 'too_large' ? 'Choose a smaller file' : 'Choose another file';
 
   const button = (action: RecoveryAction, isPrimary: boolean): ReactNode => {
     const className = `action ${isPrimary ? 'primary' : ''}`;
@@ -95,6 +101,13 @@ export default function PlanRecovery({ failure, fileName, planImageUrl, onRetry,
           <button key={action} type="button" className={className} onClick={onChooseFile}>
             <FolderOpen size={20} weight="bold" aria-hidden="true" />
             <span><strong>{chooseLabel}</strong><small>The page with the room names and sizes reads best.</small></span>
+          </button>
+        );
+      case 'choose_page':
+        return (
+          <button key={action} type="button" className={className} onClick={onChoosePage}>
+            <Files size={20} weight="bold" aria-hidden="true" />
+            <span><strong>{failure.code === 'not_floor_plan' ? 'Choose the floor plan page' : 'Choose another page'}</strong><small>{pdfPage ? `Page ${pdfPage.page} of ${pdfPage.pages} was read. Pick the page with the room names and sizes.` : 'Pick the page with the room names and sizes.'}</small></span>
           </button>
         );
       case 'mark_rooms':

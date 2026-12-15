@@ -47,14 +47,17 @@ type PlanSnapshot = {
 // against cost abuse is IP-based rate limiting (10/min), not auth, so nothing
 // is given up by letting an anonymous visitor try the tool before signing up
 // for it.
-async function analyzeFloorPlanAPI(file: File, signal: AbortSignal, onPreviewImage: (image: Blob) => void, onRetry?: () => void, onPhase?: (phase: AnalysisPhase) => void, fresh = false, onPageCount?: (pages: number) => void): Promise<VisionAnalysisResult> {
+async function analyzeFloorPlanAPI(file: File, signal: AbortSignal, onPreviewImage: (image: Blob) => void, onRetry?: () => void, onPhase?: (phase: AnalysisPhase) => void, fresh = false, pdf: { page?: number; onPdfPage?: (read: PdfPageRead) => void } = {}): Promise<VisionAnalysisResult> {
   // Reading is public: a stalled session refresh must not block an upload.
   const session = hasSupabaseConfig
     ? await withTimeLimit(supabase.auth.getSession(), 2_000, signal).catch(() => null)
     : null;
   const accessToken = session?.data.session?.access_token;
-  return analyzePlanFile(file, { accessToken, signal, onPreviewImage, onRetry, onPhase, fresh, onPageCount });
+  return analyzePlanFile(file, { accessToken, signal, onPreviewImage, onRetry, onPhase, fresh, page: pdf.page, onPdfPage: pdf.onPdfPage });
 }
+
+/** Which page of an uploaded PDF was read (counted from 1), and how many it has. */
+export type PdfPageRead = { page: number; pages: number };
 
 const fileKind = (file: File) => (file.type === 'application/pdf' ? 'pdf' : 'image');
 
@@ -139,8 +142,8 @@ export function useVisionTakeoff() {
   const [failure, setFailure] = useState<PlanFailure | null>(null);
   /** True when `previewUrl` is a picture the editor can draw (a PDF's page may not have rendered). */
   const [canShowPlan, setCanShowPlan] = useState(false);
-  /** Pages in the uploaded PDF; 1 for a picture. */
-  const [pdfPages, setPdfPages] = useState(1);
+  /** The page of the uploaded PDF that was read; null for a picture. */
+  const [pdfPage, setPdfPage] = useState<PdfPageRead | null>(null);
   const revealTimerRef = useRef<number | null>(null);
 
   const snapshot = useCallback((): PlanSnapshot => ({
@@ -188,7 +191,8 @@ export function useVisionTakeoff() {
   // FILE UPLOAD & ANALYSIS
   // ============================================
 
-  const handleFileUpload = useCallback(async (file: File) => {
+  /** `page`: a PDF's page to read, counted from 1; left out, the one that looks most like a floor plan. */
+  const handleFileUpload = useCallback(async (file: File, page?: number) => {
     analysisControllerRef.current?.abort();
     const controller = new AbortController();
     analysisControllerRef.current = controller;
@@ -196,7 +200,7 @@ export function useVisionTakeoff() {
     setRescanError(null);
     setFailure(null);
     setCanShowPlan(file.type.startsWith('image/'));
-    setPdfPages(1);
+    setPdfPage(null);
     setAnalysisPhase('preparing');
 
     // Create preview URL
@@ -213,16 +217,18 @@ export function useVisionTakeoff() {
       isProcessing: true,
     }));
 
+    // The page of a PDF that was read, for the events below.
+    let pageRead = null as PdfPageRead | null;
     try {
       setAnalysisRetrying(false);
       const result = await analyzeFloorPlanAPI(file, controller.signal, (image) => {
         const imageUrl = URL.createObjectURL(image);
         setState((prev) => ({ ...prev, previewUrl: imageUrl }));
         setCanShowPlan(true);
-      }, () => setAnalysisRetrying(true), setAnalysisPhase, false, setPdfPages);
+      }, () => setAnalysisRetrying(true), setAnalysisPhase, false, { page, onPdfPage: (read) => { pageRead = read; setPdfPage(read); } });
       setAnalysisRetrying(false);
 
-      captureProductEvent('ai_scan_used', { tool: 'vision_takeoff', file_kind: fileKind(file), outcome: 'success', rooms: result.rooms.length, model: result.reader?.model, printed_sizes: result.printed?.rooms.length ?? 0 });
+      captureProductEvent('ai_scan_used', { tool: 'vision_takeoff', file_kind: fileKind(file), outcome: 'success', rooms: result.rooms.length, model: result.reader?.model, printed_sizes: result.printed?.rooms.length ?? 0, pdf_page: pageRead?.page, pdf_pages: pageRead?.pages });
 
       setState((prev) => ({
         ...prev,
@@ -248,7 +254,7 @@ export function useVisionTakeoff() {
       const failed: PlanFailure = error instanceof PlanReadFailure
         ? { code: error.code, message, sheet: error.sheet, partial: error.partial }
         : { code: 'unreadable', message };
-      captureProductEvent('ai_scan_used', { tool: 'vision_takeoff', file_kind: fileKind(file), outcome: 'failed', reason: failed.code, sheet: failed.sheet });
+      captureProductEvent('ai_scan_used', { tool: 'vision_takeoff', file_kind: fileKind(file), outcome: 'failed', reason: failed.code, sheet: failed.sheet, pdf_page: pageRead?.page, pdf_pages: pageRead?.pages });
       // The file stays: the recovery screen offers to read it again, or to
       // carry on with it another way (PlanRecovery.tsx).
       setFailure(failed);
@@ -297,8 +303,16 @@ export function useVisionTakeoff() {
   const retryUpload = useCallback(() => {
     if (!state.uploadedFile) return;
     recordRecovery('retry');
-    void handleFileUpload(state.uploadedFile);
-  }, [state.uploadedFile, recordRecovery, handleFileUpload]);
+    void handleFileUpload(state.uploadedFile, pdfPage?.page);
+  }, [state.uploadedFile, recordRecovery, handleFileUpload, pdfPage?.page]);
+
+  /** Another page of the same PDF, read in place of the one before. */
+  const readPdfPage = useCallback((page: number) => {
+    if (!state.uploadedFile) return;
+    if (failure) recordRecovery('choose_page');
+    captureProductEvent('plan_page_chosen', { tool: 'vision_takeoff', page, pages: pdfPage?.pages, after_failure: Boolean(failure) });
+    void handleFileUpload(state.uploadedFile, page);
+  }, [state.uploadedFile, failure, recordRecovery, handleFileUpload, pdfPage?.pages]);
 
   /**
    * The person's own plan with no rooms on it, for marking them by hand. Any
@@ -378,7 +392,7 @@ export function useVisionTakeoff() {
     try {
       // Keep the current rooms and corrections until the user compares both reads.
       // A new reading, not the one remembered for this file.
-      const result = await analyzeFloorPlanAPI(file, controller.signal, () => {}, undefined, undefined, true);
+      const result = await analyzeFloorPlanAPI(file, controller.signal, () => {}, undefined, undefined, true, { page: pdfPage?.page });
       if (controller.signal.aborted) return;
       setRescanCandidate(result);
       captureProductEvent('ai_scan_used', { tool: 'vision_takeoff_rescan', outcome: 'success', rooms: result.rooms.length, confidence: result.confidence, model: result.reader?.model });
@@ -391,7 +405,7 @@ export function useVisionTakeoff() {
       if (analysisControllerRef.current === controller) analysisControllerRef.current = null;
       setIsRescanning(false);
     }
-  }, [state.uploadedFile, isRescanning]);
+  }, [state.uploadedFile, isRescanning, pdfPage?.page]);
 
   const useRescanCandidate = useCallback(() => {
     if (!rescanCandidate) return;
@@ -705,7 +719,8 @@ export function useVisionTakeoff() {
     analysisPhase,
     failure,
     canShowPlan,
-    pdfPages,
+    pdfPage,
+    readPdfPage,
     retryUpload,
     startManualMarking,
     continueInManualBuilder,

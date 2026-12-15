@@ -91,4 +91,12 @@ describe('what is offered after a failure', () => {
     expect(recoveryActions('unreadable', { canShowPlan: false })).toEqual({ primary: 'enter_area', others: ['choose_file'] });
     expect(recoveryActions('busy', { canShowPlan: false }).others).not.toContain('mark_rooms');
   });
+
+  it('offers another page of a PDF of several pages before another file', () => {
+    expect(recoveryActions('not_floor_plan', { canShowPlan: true, pdfPages: 12 })).toEqual({ primary: 'choose_page', others: ['choose_file', 'mark_rooms', 'enter_area'] });
+    expect(recoveryActions('unreadable', { canShowPlan: true, pdfPages: 3 }).others).toEqual(['enter_area', 'choose_page', 'choose_file']);
+    expect(recoveryActions('busy', { canShowPlan: true, pdfPages: 2 }).others).toEqual(['mark_rooms', 'enter_area', 'choose_page', 'choose_file']);
+    expect(recoveryActions('not_floor_plan', { canShowPlan: true, pdfPages: 1 }).primary).toBe('choose_file');
+    expect(recoveryActions('too_large', { canShowPlan: true, pdfPages: 5 }).others).not.toContain('choose_page');
+  });
 });

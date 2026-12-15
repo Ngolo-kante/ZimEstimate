@@ -11,6 +11,7 @@ import {
   Plus,
   ArrowCounterClockwise,
   ArrowClockwise,
+  Files,
   MagnifyingGlassPlus,
   MagnifyingGlassMinus,
   Warning,
@@ -40,8 +41,10 @@ interface FloorPlanEditorProps {
   readFromLabels: boolean;
   /** The main reader was busy and a faster, less exact one read the plan. */
   backupReader?: boolean;
-  /** Pages in the uploaded PDF. */
-  pdfPages?: number;
+  /** The page of the uploaded PDF that was read, and how many it has; null for a picture. */
+  pdfPage?: { page: number; pages: number } | null;
+  /** Opens the page chooser, to read another page of the same PDF. */
+  onChoosePdfPage?: () => void;
   /** Nothing was scanned: the person is marking the rooms on their plan. */
   markedByHand?: boolean;
   /** A second reading of the plan, compared with the first when it was read. */
@@ -88,7 +91,8 @@ export default function FloorPlanEditor({
   printed,
   readFromLabels,
   backupReader = false,
-  pdfPages = 1,
+  pdfPage = null,
+  onChoosePdfPage,
   markedByHand = false,
   secondReading = null,
   statedTotalFromPicture = false,
@@ -174,8 +178,9 @@ export default function FloorPlanEditor({
   if (!measured && !readFromLabels && !markedByHand && confidence >= 70 && confidence < 90) {
     reviewFindings.push({ id: 'estimated-dimensions', text: 'Some dimensions may have been estimated. Compare each room with the original plan.', severity: 'check' });
   }
-  if (pdfPages > 1 && !markedByHand) {
-    reviewFindings.push({ id: 'pages', text: `Your PDF has ${pdfPages} pages. Only the first page is shown here and checked against its printed sizes. If these are not your rooms, upload the floor plan page on its own.`, severity: 'check' });
+  const severalPages = pdfPage !== null && pdfPage.pages > 1;
+  if (severalPages && !markedByHand) {
+    reviewFindings.push({ id: 'pages', text: `Page ${pdfPage.page} of your ${pdfPage.pages}-page PDF was read. If these are not your rooms, choose another page below.`, severity: 'check' });
   }
   // Marking by hand, nothing was scanned: only what the person has entered is checked.
   const findings = markedByHand
@@ -586,6 +591,7 @@ export default function FloorPlanEditor({
             : <p>Nothing printed on your plan could be used to check these sizes. Compare each room with your drawing before continuing.</p>}
         <div className="rescan-actions">
           <button type="button" className="tool-button" onClick={onRescan} disabled={isRescanning}><ArrowClockwise size={16} aria-hidden="true" /> {isRescanning ? 'Reading again…' : markedByHand ? 'Try reading this plan again' : 'Read this plan again'}</button>
+          {severalPages && onChoosePdfPage && <button type="button" className="tool-button" onClick={onChoosePdfPage} disabled={isRescanning}><Files size={16} aria-hidden="true" /> Choose another page <span className="page-of">(page {pdfPage.page} of {pdfPage.pages})</span></button>}
           {isRescanning && <button type="button" className="tool-button" onClick={onCancelRescan}>Cancel retry</button>}
           <button type="button" className="tool-button" onClick={onManualEntry}>Use manual builder</button>
         </div>
@@ -669,6 +675,7 @@ export default function FloorPlanEditor({
         .rescan-panel p { margin: 0; color: #314c69; font-size: .8rem; line-height: 1.5; }
         .rescan-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
         .rescan-actions .tool-button { display: inline-flex; align-items: center; gap: 6px; }
+        .rescan-actions .page-of { font-weight: 500; opacity: 0.75; }
         .rescan-compare { margin-top: 12px; padding: 12px; border: 1px solid #b7cae1; border-radius: 9px; background: white; }
         .rescan-compare strong { color: #10243d; }
         .rescan-compare p { margin-top: 4px; }

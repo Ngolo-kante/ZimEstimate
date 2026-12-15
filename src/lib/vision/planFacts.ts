@@ -74,6 +74,32 @@ const OTHER_DRAWINGS: { kind: WrongSheet; pattern: RegExp }[] = [
   { kind: 'elevations', pattern: /\b(?:elevations?|sections?)\b/i },
 ];
 
+/**
+ * How much a PDF page's text looks like a floor plan: the rooms named on it,
+ * and a little more for a "floor plan" title. 0 for a page that names no
+ * room (a cover, a site plan, a quotation).
+ */
+export function floorPlanPageScore(text: string): number {
+  const names = text.match(new RegExp(ROOM_NAME.source, 'gi'))?.length ?? 0;
+  if (names === 0) return 0;
+  return names + (/\bground\s+floor\s+plan\b/i.test(text) ? 3 : /\bfloor\s+plan\b/i.test(text) ? 1 : 0);
+}
+
+/**
+ * The page of a drawing set to read (counted from 1): the one that looks most
+ * like a floor plan, the earlier on a tie, so a ground floor comes before the
+ * first floor. The first page when no page names a room, as a scan has no text.
+ */
+export function pickFloorPlanPage(pageTexts: string[]): number {
+  let best = 0;
+  let bestScore = 0;
+  pageTexts.forEach((text, index) => {
+    const score = floorPlanPageScore(text);
+    if (score > bestScore) { best = index; bestScore = score; }
+  });
+  return best + 1;
+}
+
 /** Which other sheet of a drawing set this is; null if it may be a floor plan. */
 export function otherDrawingKind(text: string): WrongSheet | null {
   const words = text.trim().split(/\s+/).filter(Boolean);

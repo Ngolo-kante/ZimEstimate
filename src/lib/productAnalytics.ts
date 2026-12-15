@@ -14,7 +14,8 @@ export type ProductAnalyticsEvent =
   | 'estimate_saved'
   | 'pdf_exported'
   | 'ai_scan_used'
-  | 'plan_recovery_chosen';
+  | 'plan_recovery_chosen'
+  | 'plan_page_chosen';
 
 type AnalyticsProperties = Record<
   string,

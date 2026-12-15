@@ -102,8 +102,10 @@ export function cleanPartial(raw: unknown): PlanPartial | undefined {
 export type RecoveryAction =
   /** Read the same file again. */
   | 'retry'
-  /** Pick another file or page. */
+  /** Pick another file. */
   | 'choose_file'
+  /** Read another page of the same PDF. */
+  | 'choose_page'
   /** Open the plan with no rooms and mark them by hand. */
   | 'mark_rooms'
   /** Type the floor area and carry on in the manual builder. */
@@ -116,9 +118,24 @@ export type RecoveryAction =
  * least one action that ends in a priced estimate.
  *
  * `canShowPlan` is false when there is no picture of the plan to mark rooms
- * on (a PDF whose page could not be drawn in the browser).
+ * on (a PDF whose page could not be drawn in the browser). `pdfPages` is how
+ * many pages the uploaded PDF has: with more than one, another page of the
+ * same file is offered before another file.
  */
 export function recoveryActions(
+  code: PlanFailureCode,
+  context: { sheet?: WrongSheet; canShowPlan: boolean; pdfPages?: number },
+): { primary: RecoveryAction; others: RecoveryAction[] } {
+  const offered = actionsForOnePage(code, context);
+  if ((context.pdfPages ?? 1) < 2 || code === 'too_large') return offered;
+  if (offered.primary === 'choose_file') return { primary: 'choose_page', others: ['choose_file', ...offered.others] };
+  const at = offered.others.indexOf('choose_file');
+  const others = [...offered.others];
+  others.splice(at < 0 ? others.length : at, 0, 'choose_page');
+  return { primary: offered.primary, others };
+}
+
+function actionsForOnePage(
   code: PlanFailureCode,
   context: { sheet?: WrongSheet; canShowPlan: boolean },
 ): { primary: RecoveryAction; others: RecoveryAction[] } {

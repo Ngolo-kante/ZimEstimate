@@ -1,6 +1,7 @@
 import type { VisionAnalysisResult } from './types';
 import { wordsFromTextItems, type PdfWords } from './pdfWords';
 import { PlanReadFailure, cleanPartial, failureCodeFor, isWrongSheet } from './planFailure';
+import { pickFloorPlanPage } from './planFacts';
 
 /* The server's readers have 52 s, then may fall back to the printed labels;
    its route allows 60. Waiting a little longer than that means the browser
@@ -101,13 +102,31 @@ async function pageImageWithin(canvas: HTMLCanvasElement, budget: number): Promi
   return blob && blob.size <= budget ? blob : null;
 }
 
+/* Drawing sets run to a dozen sheets; the floor plan is rarely past the
+   first few, and reading every page's text costs time on a phone. */
+const PAGES_SEARCHED = 30;
+
+type PreparedPage = {
+  image: Blob | null;
+  words: PdfWords | null;
+  text: string;
+  /** The page read, counted from 1, and how many the PDF has. */
+  page: number;
+  pages: number;
+  /** That page alone, as a PDF, to upload in place of the whole drawing set; null to send the file as it is. */
+  single: File | null;
+};
+
 /**
- * The first page of a PDF: a JPEG for the readers that take images only
- * (the backup AI readers and the label reader) and for the editor, and the
- * words printed on it, for checking the scan's sizes (pdfWords.ts). Either is
- * null if it cannot be had — the PDF is still read by the main reader.
+ * One page of a PDF: the one asked for, else the one that looks most like a
+ * floor plan (planFacts.ts), else the first. It comes as a JPEG for the
+ * readers that take images only (the backup AI readers and the label reader)
+ * and for the editor, the words printed on it, for checking the scan's sizes
+ * (pdfWords.ts), and, from a PDF of several pages, a PDF of that page alone,
+ * so every reader reads the same page. Any of these is null if it cannot be
+ * had — the PDF is still read by the main reader.
  */
-async function readFirstPage(file: File, signal: AbortSignal): Promise<{ image: Blob | null; words: PdfWords | null; text: string; pages: number }> {
+async function readPlanPage(file: File, signal: AbortSignal, wanted?: number): Promise<PreparedPage> {
   const pdfjs = await import('pdfjs-dist');
   const data = new Uint8Array(await file.arrayBuffer());
   signal.throwIfAborted();
@@ -129,7 +148,25 @@ async function readFirstPage(file: File, signal: AbortSignal): Promise<{ image: 
     loadingTask = pdfjs.getDocument({ data, worker });
     const pdf = await loadingTask.promise;
     signal.throwIfAborted();
-    const page = await pdf.getPage(1);
+    const pages = pdf.numPages;
+    let pageNumber = wanted && wanted >= 1 && wanted <= pages ? Math.round(wanted) : 1;
+    if (!wanted && pages > 1) {
+      const texts: string[] = [];
+      for (let index = 1; index <= Math.min(pages, PAGES_SEARCHED); index += 1) {
+        const content = await (await pdf.getPage(index)).getTextContent().catch(() => null);
+        texts.push(content ? content.items.map((item) => ('str' in item ? item.str : '')).join(' ') : '');
+        signal.throwIfAborted();
+      }
+      pageNumber = pickFloorPlanPage(texts);
+    }
+    let single: File | null = null;
+    if (pages > 1) {
+      // extractPages answers null for a PDF it cannot rewrite: send the whole file then.
+      const bytes = await pdf.extractPages([{ document: null, includePages: [pageNumber - 1] }]).catch(() => null);
+      if (bytes?.length) single = new File([bytes as Uint8Array<ArrayBuffer>], `${file.name.replace(/\.pdf$/i, '') || 'plan'}-page-${pageNumber}.pdf`, { type: 'application/pdf' });
+      signal.throwIfAborted();
+    }
+    const page = await pdf.getPage(pageNumber);
     signal.throwIfAborted();
     const base = page.getViewport({ scale: 1 });
     let words: PdfWords | null = null;
@@ -154,14 +191,14 @@ async function readFirstPage(file: File, signal: AbortSignal): Promise<{ image: 
     canvas.width = Math.round(viewport.width);
     canvas.height = Math.round(viewport.height);
     const context = canvas.getContext('2d');
-    if (!context) return { image: null, words, text: plainText, pages: pdf.numPages };
+    if (!context) return { image: null, words, text: plainText, page: pageNumber, pages, single };
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvas, canvasContext: context, viewport }).promise;
     signal.throwIfAborted();
     const wordsBytes = words ? JSON.stringify(words).length : 0;
-    const image = await pageImageWithin(canvas, UPLOAD_LIMIT_BYTES - file.size - wordsBytes);
-    return { image, words, text: plainText, pages: pdf.numPages };
+    const image = await pageImageWithin(canvas, UPLOAD_LIMIT_BYTES - (single ?? file).size - wordsBytes);
+    return { image, words, text: plainText, page: pageNumber, pages, single };
   } finally {
     signal.removeEventListener('abort', cleanup);
     cleanup();
@@ -177,8 +214,10 @@ type AnalyzePlanOptions = {
   onRetry?: () => void;
   /** "Scan this plan again": a new reading, not the one remembered for this file. */
   fresh?: boolean;
-  /** How many pages a PDF has: only the first is drawn and checked against its printed sizes. */
-  onPageCount?: (pages: number) => void;
+  /** A PDF's page to read, counted from 1; left out, the one that looks most like a floor plan. */
+  page?: number;
+  /** Which page of a PDF was read, and how many it has. */
+  onPdfPage?: (read: { page: number; pages: number }) => void;
 };
 
 /* A busy spell on the free AI readers usually passes within seconds; 6 of the
@@ -196,7 +235,7 @@ const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, re
 
 export async function analyzePlanFile(
   file: File,
-  { accessToken, signal, onPreviewImage, onRetry, onPhase, fresh, onPageCount }: AnalyzePlanOptions = {},
+  { accessToken, signal, onPreviewImage, onRetry, onPhase, fresh, page: wantedPage, onPdfPage }: AnalyzePlanOptions = {},
 ): Promise<VisionAnalysisResult> {
   const preparation = new AbortController();
   const cancelPreparation = () => preparation.abort();
@@ -208,10 +247,11 @@ export async function analyzePlanFile(
     let upload = file;
     try {
       if (file.type === 'application/pdf') {
-        const { image, words, text, pages } = await withTimeLimit(readFirstPage(file, preparation.signal), PDF_PREPARE_TIMEOUT_MS, signal);
-        onPageCount?.(pages);
+        const { image, words, text, page, pages, single } = await withTimeLimit(readPlanPage(file, preparation.signal, wantedPage), PDF_PREPARE_TIMEOUT_MS, signal);
+        onPdfPage?.({ page, pages });
+        if (single) upload = single;
         if (image) {
-          formData.append('readingCopy', image, 'page-1.jpg');
+          formData.append('readingCopy', image, `page-${page}.jpg`);
           onPreviewImage?.(image);
         }
         if (words?.words.length) formData.append('pdfText', JSON.stringify(words));

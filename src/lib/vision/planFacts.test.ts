@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { looksMultiStorey, notAFloorPlan, otherDrawingKind, statedFloorArea } from './planFacts';
+import { floorPlanPageScore, looksMultiStorey, notAFloorPlan, otherDrawingKind, pickFloorPlanPage, statedFloorArea } from './planFacts';
 
 describe('statedFloorArea', () => {
   it('reads the area in a plan title', () => {
@@ -87,5 +87,36 @@ describe('otherDrawingKind', () => {
   it('is null for a floor plan, and for too little text to tell', () => {
     expect(otherDrawingKind(`FLOOR PLAN LOUNGE KITCHEN BEDROOM septic tank ${filler}`)).toBeNull();
     expect(otherDrawingKind('SEPTIC TANK')).toBeNull();
+  });
+});
+
+describe('pickFloorPlanPage', () => {
+  // Shaped like a 12-page drawing set uploaded in November 2026: a cover, a
+  // site plan, the ground floor, the first floor, then sheets with no text.
+  const drawingSet = [
+    'PROPOSED DWELLINGS REVISION 02 ERF 2716',
+    'SITE PLAN 3 000 BOUNDARY LINE BUILDING LINE SCHEDULE OF AREAS GROUND FLOOR AREA FIRST FLOOR AREA',
+    'GROUND FLOOR PLAN 3 980 5 000 DOUBLE GARAGE PATIO KITCHEN AREA LOUNGE AREA DINING AREA PANTRY ENTRANCE HALL BEDROOM 01 BEDROOM 02 FULL BATH',
+    'FIRST FLOOR PLAN BEDROOM 01 MAIN BEDROOM BEDROOM 02 EN- SUITE LOUNGE LANDING',
+    '', '', '',
+  ];
+
+  it('reads the ground floor plan, not the cover', () => {
+    expect(pickFloorPlanPage(drawingSet)).toBe(3);
+  });
+
+  it('keeps the first page when no page names a room', () => {
+    expect(pickFloorPlanPage(['', 'SECTION A-A', ''])).toBe(1);
+    expect(pickFloorPlanPage([])).toBe(1);
+  });
+
+  it('takes the earlier page on a tie', () => {
+    expect(pickFloorPlanPage(['cover', 'KITCHEN LOUNGE', 'KITCHEN LOUNGE'])).toBe(2);
+  });
+
+  it('scores a page by its room names and title', () => {
+    expect(floorPlanPageScore('ELEVATIONS NORTH SOUTH')).toBe(0);
+    expect(floorPlanPageScore('FLOOR PLAN KITCHEN')).toBe(2);
+    expect(floorPlanPageScore('GROUND FLOOR PLAN KITCHEN')).toBe(4);
   });
 });

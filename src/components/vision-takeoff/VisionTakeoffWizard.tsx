@@ -9,6 +9,7 @@ import UploadStep from './steps/UploadStep';
 import PlanRecovery from './steps/PlanRecovery';
 import AnalysisProgress from './steps/AnalysisProgress';
 import FloorPlanEditor from './FloorPlanEditor/FloorPlanEditor';
+import PdfPageChooser from './PdfPageChooser';
 import ProjectInfoStep from './steps/ProjectInfoStep';
 import ConfigurationStep from './steps/ConfigurationStep';
 import CalculationAnimation from './steps/CalculationAnimation';
@@ -75,6 +76,9 @@ export default function VisionTakeoffWizard() {
   // BOQResultsStep knows to complete it automatically rather than wait for a
   // second click on a button the user already pressed once.
   const [justResumed, setJustResumed] = useState(false);
+  /** The page chooser is open, for a PDF of several pages. */
+  const [choosingPage, setChoosingPage] = useState(false);
+  const canChoosePage = state.uploadedFile?.type === 'application/pdf' && (wizard.pdfPage?.pages ?? 1) > 1;
   const resumedRef = useRef(false);
 
   useEffect(() => {
@@ -144,6 +148,8 @@ export default function VisionTakeoffWizard() {
             onChooseFile={wizard.chooseAnotherFile}
             onMarkRooms={wizard.startManualMarking}
             onEnterArea={wizard.continueInManualBuilder}
+            pdfPage={wizard.pdfPage}
+            onChoosePage={canChoosePage ? () => setChoosingPage(true) : undefined}
           />
         )}
 
@@ -181,7 +187,8 @@ export default function VisionTakeoffWizard() {
             printed={state.analysisResult?.printed ?? null}
             readFromLabels={wizard.readFromLabels}
             backupReader={Boolean(state.analysisResult?.backupReader)}
-            pdfPages={wizard.pdfPages}
+            pdfPage={wizard.pdfPage}
+            onChoosePdfPage={canChoosePage ? () => setChoosingPage(true) : undefined}
             markedByHand={wizard.markedByHand}
             secondReading={state.analysisResult?.secondReading ?? null}
             statedTotalFromPicture={state.analysisResult?.statedTotalAreaSource === 'ocr'}
@@ -264,6 +271,17 @@ export default function VisionTakeoffWizard() {
         )}
         </motion.div>
       </div>
+
+      {choosingPage && canChoosePage && state.uploadedFile && wizard.pdfPage && (
+        <PdfPageChooser
+          open={choosingPage}
+          file={state.uploadedFile}
+          currentPage={wizard.pdfPage.page}
+          pages={wizard.pdfPage.pages}
+          onClose={() => setChoosingPage(false)}
+          onChoose={(page) => { setChoosingPage(false); wizard.readPdfPage(page); }}
+        />
+      )}
 
       <style jsx>{`
         .vision-takeoff-wizard {
