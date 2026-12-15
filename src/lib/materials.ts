@@ -7,6 +7,7 @@ import {
     VERIFIED_PRICES_CHECKED_ON,
     VERIFIED_SUPPLIER_ID,
 } from '@/lib/pricing/verifiedPrices';
+import { waterTankMaterials } from '@/lib/catalog/waterTanks';
 
 export interface Material {
     id: string;
@@ -245,6 +246,9 @@ export const materials: Material[] = [
     { id: 'kitchen-units', name: 'Kitchen Units', category: 'finishes', subcategory: 'Joinery', unit: 'per metre', specifications: 'Laminate base and wall units with worktop and sink', milestones: ['finishing'] },
     { id: 'ridge-ibr', name: 'IBR Ridge Capping 2.4m', category: 'roofing', subcategory: 'Accessories', unit: 'each', specifications: '0.4mm roll-top ridge, 2.4m', milestones: ['roofing'] },
     { id: 'hoop-iron', name: 'Hoop Iron Strap', category: 'roofing', subcategory: 'Accessories', unit: 'each', specifications: 'Ties the roof timbers to the walls', milestones: ['roofing'] },
+    // Water tanks by type (vertical, slimline, underground, cone-bottom) and
+    // size, from catalog/waterTanks.json. Unpriced: see UNVERIFIED_NOTES.
+    ...waterTankMaterials,
 ];
 
 // Price sources. Not suppliers anyone can call: earlier versions listed real

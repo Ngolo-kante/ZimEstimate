@@ -1,0 +1,33 @@
+{
+  "_comment": "Water tank types and sizes in the materials catalog. Read by src/lib/catalog/waterTanks.ts and scripts/pricing/facebook_prices.py. Ids are tank-<type>-<litres>.",
+  "types": [
+    {
+      "type": "vertical",
+      "label": "Vertical Water Tank",
+      "specifications": "Standard upright round polyethylene tank, on a stand or plinth",
+      "aliases": ["vertical", "standard", "upright", "round", "jojo", "poly tank", "plastic tank"],
+      "litres": [500, 1000, 2500, 5000, 10000]
+    },
+    {
+      "type": "slimline",
+      "label": "Slimline Water Tank",
+      "specifications": "Narrow rectangular polyethylene tank that stands against a wall",
+      "aliases": ["slimline", "slim line", "slim", "wall tank"],
+      "litres": [500, 1000, 2500, 5000]
+    },
+    {
+      "type": "underground",
+      "label": "Underground Water Tank",
+      "specifications": "Ribbed polyethylene tank rated for burial; excavation and backfill are separate",
+      "aliases": ["underground", "under ground", "below ground", "subterranean", "buried"],
+      "litres": [1000, 2500, 5000, 10000]
+    },
+    {
+      "type": "cone-bottom",
+      "label": "Cone-Bottom Water Tank",
+      "specifications": "Polyethylene tank with a conical base that drains fully; needs a steel stand",
+      "aliases": ["cone bottom", "cone-bottom", "conical", "cone"],
+      "litres": [500, 1000, 2500, 5000, 10000]
+    }
+  ]
+}

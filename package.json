@@ -20,7 +20,9 @@
     "check:env": "node scripts/check-env.ts",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build",
-    "collect:prices": "node scripts/pricing/collect-zbms.mjs"
+    "collect:prices": "node scripts/pricing/collect-zbms.mjs",
+    "prices:facebook": "python3 scripts/pricing/facebook_prices.py",
+    "test:prices-py": "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/pricing -p 'test_*.py'"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",

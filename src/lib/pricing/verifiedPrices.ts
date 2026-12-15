@@ -24,6 +24,8 @@
  * builders buy them by the thousand.
  */
 
+import { WATER_TANK_PRICE_NOTES } from '@/lib/catalog/waterTanks';
+
 export const VERIFIED_PRICES_CHECKED_ON = '2026-10-11';
 export const VERIFIED_SUPPLIER_ID = 'sup-market-check-2026-10';
 
@@ -310,6 +312,7 @@ export const UNVERIFIED_NOTES: Record<string, string> = {
   'paving-brick': 'Halsteds lists 400x400 slab pavers, not interlocking paving bricks. Kept.',
   'termite-poison': 'Listings are concentrates of unclear strength (Warthog 5 L at $4.91). Kept.',
   labour: 'Builder, assistant and foreman day rates, food and transport cannot be read from a shop. Kept; need local quotes.',
+  ...WATER_TANK_PRICE_NOTES,
 };
 
 /** A verified price, if one exists, in the shape the rest of the app uses. */
