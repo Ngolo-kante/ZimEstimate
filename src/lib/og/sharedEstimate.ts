@@ -7,7 +7,7 @@ import { decodeBoreholeExplorerState } from '@/lib/quick-projects/borehole/explo
 import { fitBoreholeToBudget, getCasingLabel, type PumpType } from '@/lib/quick-projects/borehole/pricing';
 import { LOCATION_DEFAULTS, boreholeAreaType } from '@/lib/quick-projects/borehole/catalog';
 import { addLaterFromParam } from '@/lib/estimators/addLater';
-import { estimateStageReach, stageStatusFromParams } from '@/lib/estimators/stageBudgetEstimator';
+import { displayCoverage, estimateStageReach, stageStatusFromParams } from '@/lib/estimators/stageBudgetEstimator';
 import {
   HOUSE_DEFAULTS,
   HOUSE_LOCATIONS,
@@ -158,7 +158,24 @@ function summariseHouse(params: URLSearchParams): SharedEstimateSummary | null {
     stageStatus: stageStatusFromParams(params),
     addLater: addLaterFromParam(params.get('add')),
   });
-  const coverage = Math.round(result.coveragePercent);
+  const coverage = displayCoverage(result.coveragePercent);
+  const stages = result.rows.filter(row => row.status === 'build');
+  if (stages.length !== result.rows.length || params.get('labour') === '0') {
+    const scope = stages.filter(row => row.stageCostUsd > 0).map(row => row.label).join(', ');
+    const reach = result.reachableStageId && result.estimatedTotalUsd > 0
+      ? `Reaches: ${result.reachableStageLabel}`
+      : scope || 'No work priced now';
+    const basis = params.get('labour') === '0' ? 'Materials only' : 'Materials and labour';
+    const amount = result.estimatedTotalUsd > 0
+      ? `${coverage}% of ${usd(result.estimatedTotalUsd)} for selected work`
+      : 'All remaining items deferred';
+    return {
+      kicker: 'HOUSE BUILD',
+      headline: `${usd(budget)} budget for a ${area} m² house`,
+      lines: [reach, amount],
+      description: scope ? `${basis} · ${scope}. ${amount}.` : amount,
+    };
+  }
 
   return {
     kicker: 'HOUSE BUILD',

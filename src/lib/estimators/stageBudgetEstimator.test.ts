@@ -106,6 +106,19 @@ describe('stages already built or left for later', () => {
     expect(noExterior.materialsUsd + noExterior.laborUsd).toBeCloseTo(noExterior.estimatedTotalUsd, 6);
   });
 
+  it('does not invent a floor-area charge when all remaining work is deferred', () => {
+    const options = {
+      ...base,
+      stageStatus: { substructure: 'built', superstructure: 'built', roofing: 'built', finishing: 'built' },
+    } as const;
+    const deferred = estimateStageReach(options);
+    expect(deferred.estimatedTotalUsd).toBe(0);
+    expect(deferred.coveragePercent).toBe(100);
+    const restored = estimateStageReach({ ...options, addLater: ['boundary'] });
+    expect(restored.estimatedTotalUsd).toBeGreaterThan(0);
+    expect(restored.estimatedTotalUsd).toBeCloseTo(deferred.addLater.find(item => item.id === 'boundary')!.usd, 1);
+  });
+
   it('reports full coverage when the only stage left is affordable', () => {
     const result = estimateStageReach({
       ...base,

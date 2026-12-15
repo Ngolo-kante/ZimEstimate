@@ -15,7 +15,7 @@
 
 import { useState } from 'react';
 import { CaretDown, CheckCircle, Circle, CircleHalf } from '@phosphor-icons/react';
-import type { StageId, StageReachRow, StageStatus } from '@/lib/estimators/stageBudgetEstimator';
+import { displayCoverage, type StageId, type StageReachRow, type StageStatus } from '@/lib/estimators/stageBudgetEstimator';
 
 const STATUS_OPTIONS: { value: StageStatus; label: string }[] = [
   { value: 'build', label: 'To build' },
@@ -74,7 +74,7 @@ export default function StageReachList({ rows, lines, onStatusChange }: {
     <ol className="stages">
       {rows.map((row) => {
         const leftToAddLater = row.status === 'build' && row.stageCostUsd === 0;
-        const pct = Math.max(0, Math.min(row.affordable ? 100 : 99, Math.round(row.coveragePercent)));
+        const pct = displayCoverage(row.coveragePercent);
         // An emptied stage has nothing to cover, so it gets no coverage badge.
         const state = row.status === 'built' ? 'built' : row.status === 'skip' || leftToAddLater ? 'later' : row.affordable ? 'covered' : pct > 0 ? 'partial' : 'short';
         const stageLines = lines

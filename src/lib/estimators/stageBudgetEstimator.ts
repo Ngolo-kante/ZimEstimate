@@ -103,6 +103,11 @@ function clampPositive(value: number, fallback: number): number {
   return value;
 }
 
+/** Rounding a partial stage up to 100% would hide a remaining shortfall. */
+export function displayCoverage(percent: number): number {
+  return percent >= 100 ? 100 : Math.max(0, Math.min(99, Math.round(percent)));
+}
+
 export function estimateStageReach(input: StageReachInput): StageReachResult {
   const budgetUsd = clampPositive(input.budgetUsd, 0);
   const floorAreaM2 = clampPositive(input.floorAreaM2, 120);
@@ -225,8 +230,6 @@ export function estimateStageReach(input: StageReachInput): StageReachResult {
   }));
   const addLaterUsd = addLater.filter((item) => !item.included).reduce((sum, item) => sum + item.usd, 0);
 
-  const counted = STAGE_ORDER.filter((stage) => statusOf(stage.id) === 'build');
-
   let materialsUsd = 0;
   let laborUsd = 0;
   for (const stage of STAGE_ORDER) {
@@ -242,11 +245,10 @@ export function estimateStageReach(input: StageReachInput): StageReachResult {
   }
 
   const estimatedTotalUsd = materialsUsd + laborUsd;
-  // Nothing left to build: the budget covers it, and there is no total to scale.
-  const normalizedTotal = counted.length === 0 ? 0 : clampPositive(estimatedTotalUsd, floorAreaM2 * 250);
-  const coveragePercent = counted.length === 0
+  // A selected stage may cost zero when every line is left for later.
+  const coveragePercent = estimatedTotalUsd === 0
     ? 100
-    : Math.min(100, normalizedTotal > 0 ? (budgetUsd / normalizedTotal) * 100 : 0);
+    : Math.min(100, (budgetUsd / estimatedTotalUsd) * 100);
 
   // The interior's plumbing and electrical, shown as a line inside it.
   const servicesUsd = servicesCost.materials + (input.includeLabor ? servicesCost.labor : 0);
@@ -304,7 +306,7 @@ export function estimateStageReach(input: StageReachInput): StageReachResult {
     : 'No stage completed';
 
   return {
-    estimatedTotalUsd: normalizedTotal,
+    estimatedTotalUsd,
     materialsUsd,
     laborUsd,
     budgetUsd,

@@ -12,7 +12,7 @@ describe('house preview add-later choices', () => {
     'kitchen,boundary',
     ADD_LATER_IDS.join(','),
     'unknown,kitchen',
-  ])('matches the move-in estimate with add=%s and stage choices', (add) => {
+  ])('matches the selected work estimate with add=%s and stage choices', (add) => {
     const params = new URLSearchParams({ budget: '12000', add, done: 'substructure', later: 'roofing' });
     const config = HOUSE_PROFILES[HOUSE_DEFAULTS.profile];
     const estimate = estimateStageReach({
@@ -26,7 +26,8 @@ describe('house preview add-later choices', () => {
       addLater: addLaterFromParam(add),
     });
     const summary = summariseSharedEstimate(params)!;
-    expect(summary.lines[1]).toContain(`${usd(estimate.estimatedTotalUsd)} to move in`);
+    expect(summary.lines[1]).toContain(`${usd(estimate.estimatedTotalUsd)} for selected work`);
+    expect(summary.description).not.toMatch(/roofing|foundation|to move in/i);
     expect(summary.lines[0]).toBe(`Reaches: ${estimate.reachableStageLabel}`);
   });
 

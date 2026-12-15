@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { CaretRight, CheckCircle } from '@phosphor-icons/react';
-import { estimateStageReach } from '@/lib/estimators/stageBudgetEstimator';
+import { displayCoverage, estimateStageReach } from '@/lib/estimators/stageBudgetEstimator';
 import { captureProductEvent, getBudgetBand } from '@/lib/productAnalytics';
 
 /**
@@ -341,7 +341,7 @@ export default function HeroBudgetWidget() {
         <div className="flex flex-1 flex-col justify-center gap-1.5 min-h-0">
           {(estimate?.rows ?? []).map((row, index) => {
             const later = row.stageCostUsd === 0;
-            const pct = later ? 0 : Math.round(row.coveragePercent);
+            const pct = later ? 0 : displayCoverage(row.coveragePercent);
             return (
               <div key={row.id} className="flex items-center gap-2.5">
                 <span className="w-[92px] md:w-[104px] flex-shrink-0 text-xs font-semibold text-[var(--color-text-secondary)] truncate">
@@ -400,7 +400,7 @@ export default function HeroBudgetWidget() {
 
         {/* The spec itself now sits under the heading, so this is only the
             caveat and the way out of it. */}
-        <p className="hidden sm:block text-xs text-[var(--color-text-secondary)] leading-snug">
+        <p className="text-xs text-[var(--color-text-secondary)] leading-snug">
           Materials and labour, standard finish. Adjust size, location and finish in the Budget Studio.
         </p>
       </div>

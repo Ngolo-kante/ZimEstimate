@@ -69,6 +69,24 @@ describe('link preview for a shared estimate', () => {
     expect(summary?.lines[1]).toContain(`${Math.round(page.coveragePercent)}%`);
   });
 
+  it('does not promise full funding a dollar below the move-in estimate', () => {
+    const page = estimateStageReach({
+      budgetUsd: 1, floorAreaM2: 120, locationType: 'urban',
+      wallHeightM: HOUSE_PROFILES.standard.wallHeightM,
+      cementTypes: [HOUSE_PROFILES.standard.cementType], includeLabor: true,
+    });
+    const budget = Math.floor(page.estimatedTotalUsd) - 1;
+    const summary = summariseSharedEstimate(new URLSearchParams({ budget: String(budget), area: '120' }));
+    expect(summary?.lines[1]).toContain('99%');
+    expect(summary?.description).not.toContain('covers the whole');
+  });
+
+  it('describes the actual scope when only a later stage is selected', () => {
+    const summary = summariseSharedEstimate(new URLSearchParams('budget=200&area=120&done=substructure,superstructure&later=finishing,exterior'));
+    expect(summary?.description).toMatch(/roofing/i);
+    expect(summary?.description).not.toMatch(/foundation/i);
+  });
+
   it('says so when the budget covers the whole build, rather than "100% of"', () => {
     const summary = summariseSharedEstimate(new URLSearchParams('budget=60000&area=120&loc=rural&profile=economy'));
     expect(summary?.lines[1]).toMatch(/^Covers the full build/);

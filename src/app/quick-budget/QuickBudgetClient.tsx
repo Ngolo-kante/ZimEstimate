@@ -8,8 +8,8 @@ import { useRouter } from 'next/navigation';
 import MainLayout from '@/components/layout/MainLayout';
 import Input from '@/components/ui/Input';
 import Button from '@/components/ui/Button';
-import { estimateStageReach, stageStatusFromParams, stageStatusToParams, type StageId, type StageStatus, typicalRoomCount } from '@/lib/estimators/stageBudgetEstimator';
-import { addLaterFromParam, type AddLaterId } from '@/lib/estimators/addLater';
+import { displayCoverage, estimateStageReach, stageStatusFromParams, stageStatusToParams, type StageId, type StageStatus, typicalRoomCount } from '@/lib/estimators/stageBudgetEstimator';
+import { addLaterFromParam, addLaterItemFor, type AddLaterId } from '@/lib/estimators/addLater';
 import { HOUSE_DEFAULTS, HOUSE_PROFILES, HOUSE_BRICKS, HOUSE_BRICK_LABELS, HOUSE_FLOORS, HOUSE_FLOOR_LABELS, floorsFromParam, type HouseFloors, brickFromParam, defaultBrickFor, type HouseBrick, type HouseLocation } from '@/lib/estimators/houseBudgetOptions';
 import { generateBOQFromBasics, ManualBuilderConfig } from '@/lib/calculations';
 import { useAuth } from '@/components/providers/AuthProvider';
@@ -127,7 +127,7 @@ export default function QuickBudgetPage() {
 
     const budgetRaw = params.get('budget');
     if (budgetRaw) {
-      const value = Number(budgetRaw.replace(/[^0-9]/g, ''));
+      const value = Number(budgetRaw.replace(/,/g, ''));
       if (Number.isFinite(value) && value > 0) setBudgetInput(String(value));
     }
 
@@ -302,11 +302,15 @@ export default function QuickBudgetPage() {
   };
   const changedChoices = Object.keys(choices).filter(key => baseline && choices[key] !== baseline.choices[key]);
   const difference = stageEstimate && baseline ? Math.round(stageEstimate.estimatedTotalUsd) - Math.round(baseline.total) : 0;
-  const overallPercent = stageEstimate
-    ? Math.min(stageEstimate.budgetUsd < stageEstimate.estimatedTotalUsd ? 99 : 100, Math.round(stageEstimate.coveragePercent))
-    : 0;
-  const buildStageCount = stageEstimate?.rows.filter((stage) => stage.status === 'build').length ?? 0;
-  const affordableStageCount = stageEstimate?.rows.filter((stage) => stage.status === 'build' && stage.affordable).length ?? 0;
+  const overallPercent = stageEstimate ? displayCoverage(stageEstimate.coveragePercent) : 0;
+  const pricedStages = stageEstimate?.rows.filter(stage => stage.status === 'build' && stage.stageCostUsd > 0) ?? [];
+  const buildStageCount = pricedStages.length;
+  const affordableStageCount = pricedStages.filter(stage => stage.affordable).length;
+  const partialScope = stageEstimate?.rows.some(row => row.status !== 'build');
+  const currentMaterials = useMemo(() => detailedItems.filter(item => {
+    const extra = addLaterItemFor(item);
+    return !extra || addLater.includes(extra);
+  }), [detailedItems, addLater]);
   const setStatus = (id: StageId, status: StageStatus) =>
     setStageStatus((current) => {
       const next = { ...current, [id]: status };
@@ -323,7 +327,8 @@ export default function QuickBudgetPage() {
 
   const coverageLabel = useMemo(() => {
     if (!stageEstimate) return 'Waiting for inputs';
-    if (overallPercent >= 100) return 'Fully funded path';
+    if (stageEstimate.estimatedTotalUsd === 0) return 'All items deferred';
+    if (overallPercent >= 100) return 'Fully funded';
     if (overallPercent >= 70) return 'Strong partial coverage';
     if (overallPercent >= 45) return 'Early-stage funding';
     return 'Insufficient funding';
@@ -448,7 +453,7 @@ export default function QuickBudgetPage() {
        one being shown to them. These are the parameters the page already
        restores on load. */
     const link = `${window.location.origin}/quick-budget?${new URLSearchParams({
-      budget: String(Math.round(parsedBudget)),
+      budget: String(parsedBudget),
       area: String(parsedArea),
       loc: locationType,
       brick: brickType,
@@ -690,7 +695,7 @@ export default function QuickBudgetPage() {
                 : stageEstimate ? <>
                   <div>
                     <strong>{formatUsd(stageEstimate.estimatedTotalUsd)} estimated</strong>
-                    <p>{overallPercent}% covered · {includeLabor ? 'With labour' : 'Materials only'}</p>
+                    <p>{buildStageCount ? `${overallPercent}% covered` : 'All items deferred'} · {includeLabor ? 'With labour' : 'Materials only'}</p>
                   </div>
                   <a href="#budget-results">View full results</a>
                 </> : null}
@@ -878,7 +883,7 @@ export default function QuickBudgetPage() {
 
                   <div className="result-stats">
                     <article className="move-in-total">
-                      <span><HouseLine size={16} weight="duotone" aria-hidden="true" /> To move in</span>
+                      <span><HouseLine size={16} weight="duotone" aria-hidden="true" /> {partialScope ? 'Selected work' : includeLabor ? 'To move in' : 'Materials only'}</span>
                       <strong>{formatUsd(stageEstimate.estimatedTotalUsd)}</strong>
                       {stageEstimate.addLaterUsd > 0 && (
                         <small className="add-later-total">+ {formatUsd(stageEstimate.addLaterUsd)} to add later</small>
@@ -886,11 +891,13 @@ export default function QuickBudgetPage() {
                     </article>
                     <article>
                       <span>Stages covered</span>
-                      <strong>{affordableStageCount} / {buildStageCount}</strong>
+                      <strong>{buildStageCount ? `${affordableStageCount} / ${buildStageCount}` : '—'}</strong>
                     </article>
                     <article className={stageEstimate.budgetUsd >= stageEstimate.estimatedTotalUsd ? 'spare' : 'short'}>
                       <span>{stageEstimate.budgetUsd >= stageEstimate.estimatedTotalUsd ? 'To spare' : 'Short by'}</span>
-                      <strong>{formatUsd(Math.abs(stageEstimate.budgetUsd - stageEstimate.estimatedTotalUsd))}</strong>
+                      <strong>{formatUsd(stageEstimate.budgetUsd < stageEstimate.estimatedTotalUsd
+                        ? Math.ceil(stageEstimate.estimatedTotalUsd - stageEstimate.budgetUsd)
+                        : Math.floor(stageEstimate.budgetUsd - stageEstimate.estimatedTotalUsd))}</strong>
                     </article>
                   </div>
                 </div>
@@ -908,8 +915,8 @@ export default function QuickBudgetPage() {
                           : 'These savings cover ' + nextLockedStage.label + '.'}</p>
                       <small>For this page only. Your budget stays unchanged.</small>
                     </details>
-                  </> : buildStageCount === 0 ? 'No stages selected to build.'
-                    : <>Your budget covers every selected stage{stageEstimate.budgetUsd > stageEstimate.estimatedTotalUsd ? <>, with about <strong>{formatUsd(stageEstimate.budgetUsd - stageEstimate.estimatedTotalUsd)}</strong> to spare</> : ''}.</>}
+                  </> : buildStageCount === 0 ? 'All remaining items are deferred. Select an item below to include it now.'
+                    : <>Your budget covers every selected stage{stageEstimate.budgetUsd > stageEstimate.estimatedTotalUsd ? <>, with about <strong>{formatUsd(Math.floor(stageEstimate.budgetUsd - stageEstimate.estimatedTotalUsd))}</strong> to spare</> : ''}.</>}
                 </div>
 
                 <section className="comparison" aria-label="Compare estimates">
@@ -931,7 +938,7 @@ export default function QuickBudgetPage() {
                   </>}
                 </section>
 
-                <StageReachList rows={stageEstimate.rows} lines={detailedItems} onStatusChange={setStatus} />
+                <StageReachList rows={stageEstimate.rows} lines={currentMaterials} onStatusChange={setStatus} />
 
                 <section className="panel-card add-later" aria-labelledby="add-later-heading">
                   <div className="section-head"><h2 id="add-later-heading">ADD LATER</h2></div>
@@ -997,6 +1004,13 @@ export default function QuickBudgetPage() {
                     action row every budget tab shows — the solar and borehole
                     explorers repeat it so switching tabs does not change what
                     the buttons at the bottom are or where they sit. */}
+                {stageEstimate.addLaterUsd > 0 && (
+                  <p className="boq-scope">
+                    <strong>Full BOQ · {formatUsd(totals.usd)}</strong><br />
+                    Saving or downloading includes {formatUsd(stageEstimate.addLaterUsd)} of deferred items.
+                    Sharing keeps your current selections.
+                  </p>
+                )}
                 <div className="actions">
                   <Button
                     variant="primary"
@@ -1621,6 +1635,8 @@ export default function QuickBudgetPage() {
           line-height: 1.5;
           color: var(--color-detail);
         }
+        .boq-scope { margin: 12px 0; font-size: 14px; line-height: 1.5; }
+        .boq-scope strong { font-variant-numeric: tabular-nums; }
         .comparison { padding: 4px 0 16px; font-size: 14px; overflow-wrap: anywhere; }
         .comparison-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
         .comparison-values strong { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }

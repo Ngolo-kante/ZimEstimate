@@ -57,3 +57,21 @@ test('house estimate responds to roof changes on a phone', async ({ page }) => {
   await page.locator('#area-input').fill('');
   await expect(comparison).toHaveCount(0);
 });
+
+test('deferred exterior work stays out of the current cost but in the full BOQ', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto('/quick-budget?budget=500.25&area=120&done=substructure,superstructure,roofing,finishing');
+  await expect(page.locator('#budget-input')).toHaveValue('500.25');
+  const total = page.locator('.move-in-total strong');
+  await expect(total).toHaveText('$0');
+  await expect(page.locator('.guidance')).toContainText('All remaining items are deferred');
+  const full = page.locator('.boq-scope strong');
+  await expect(full).toHaveText(/Full BOQ · \$[1-9]/);
+  const fullText = await full.innerText();
+  await page.getByRole('checkbox', { name: /Boundary wall/ }).check();
+  await expect(total).not.toHaveText('$0');
+  await expect(full).toHaveText(fullText);
+  await page.getByRole('checkbox', { name: /Driveway/ }).check();
+  await expect(total).toHaveText(fullText.split(' · ')[1]);
+  await expect(full).toHaveCount(0);
+});
