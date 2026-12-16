@@ -144,6 +144,7 @@ export default function QuickBudgetPage() {
   // reachable from here, while the solar and borehole explorers were buried
   // inside their quick-project wizards.
   const [budgetMode, setBudgetMode] = useState<'house' | 'solar' | 'borehole' | 'fencing' | 'paving'>('house');
+  const [fitVariant, setFitVariant] = useState<string | null>(null);
 
   // Restore inputs from the query string. Serves two paths: the home hero
   // handing its typed budget over via ?budget=, and returning from sign-in
@@ -194,6 +195,8 @@ export default function QuickBudgetPage() {
     // Every tab can be linked to — the "Start an estimate" page links straight
     // to each budget check, and fencing and paving used to fall back to house.
     if (mode === 'solar' || mode === 'borehole' || mode === 'fencing' || mode === 'paving') setBudgetMode(mode);
+    // Fencing and paving come back from sign-in with their fence or paving type.
+    setFitVariant(params.get('fit'));
 
     // Someone opened a shared estimate. Held until they answer the consent
     // banner — see recordSharedLinkArrival.
@@ -556,11 +559,18 @@ export default function QuickBudgetPage() {
     answers: Record<string, unknown>,
     labor: LaborConfig,
     markupPct = 0,
+    restore?: { budget: string; variant: string },
   ) => {
     if (!isAuthenticated) {
-      // Same round trip as the house tab: come back to the tab they were on.
+      // Same round trip as the house tab: come back to the tab they were on,
+      // with the budget and fence or paving type they chose.
       showInfo('Please sign in to save this project.');
-      router.push(`/auth/login?redirect=${encodeURIComponent(`/quick-budget?mode=${projectType}`)}`);
+      const back = new URLSearchParams({ mode: projectType });
+      if (restore) {
+        back.set('budget', restore.budget);
+        back.set('fit', restore.variant);
+      }
+      router.push(`/auth/login?redirect=${encodeURIComponent(`/quick-budget?${back}`)}`);
       return;
     }
 
@@ -642,7 +652,8 @@ export default function QuickBudgetPage() {
                 key={budgetMode}
                 config={budgetMode === 'fencing' ? fencingBudgetFit : pavingBudgetFit}
                 initialBudget={budgetInput}
-                onSave={(items, answers, labor) => saveQuickBudget(budgetMode, items, answers, labor)}
+                initialVariant={fitVariant}
+                onSave={(items, answers, labor, inputs) => saveQuickBudget(budgetMode, items, answers, labor, 0, inputs)}
               />
             )}
           </section>

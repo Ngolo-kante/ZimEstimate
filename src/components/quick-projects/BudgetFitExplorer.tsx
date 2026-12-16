@@ -55,10 +55,25 @@ export interface BudgetFitConfig {
 interface BudgetFitExplorerProps {
   config: BudgetFitConfig;
   initialBudget?: string;
+  /** A variant restored after sign-in; ignored unless the config offers it. */
+  initialVariant?: string | null;
   /** Omitted where the page already shows how to get elsewhere (the budget page's tabs). */
   onBack?: () => void;
   backLabel?: string;
-  onSave?: (items: BOQItem[], answers: Answers, labor: LaborConfig) => void;
+  /** `inputs` lets the page bring the person back to this budget and variant after sign-in. */
+  onSave?: (
+    items: BOQItem[],
+    answers: Answers,
+    labor: LaborConfig,
+    inputs: { budget: string; variant: string },
+  ) => void | Promise<void>;
+}
+
+/** The restored variant when the config offers it, else the config's first. */
+export function startingVariant(config: Pick<BudgetFitConfig, 'variants'>, wanted?: string | null): string {
+  return config.variants.some((option) => option.value === wanted)
+    ? (wanted as string)
+    : config.variants[0]?.value ?? '';
 }
 
 const money = (value: number) =>
@@ -67,12 +82,14 @@ const money = (value: number) =>
 export default function BudgetFitExplorer({
   config,
   initialBudget = '2000',
+  initialVariant,
   onBack,
   backLabel = 'Back',
   onSave,
 }: BudgetFitExplorerProps) {
   const [budgetInput, setBudgetInput] = useState(initialBudget);
-  const [variant, setVariant] = useState(config.variants[0]?.value ?? '');
+  const [variant, setVariant] = useState(() => startingVariant(config, initialVariant));
+  const [saving, setSaving] = useState(false);
 
   const { amount: budgetUsd, error: budgetError } = parseBudgetInput(budgetInput);
 
@@ -97,13 +114,20 @@ export default function BudgetFitExplorer({
 
   const costedItems = fit.items.filter((item) => item.included !== false && !item.owned);
 
-  const handleSave = () => {
-    if (fit.belowMinimum) return;
-    onSave?.(fit.items, config.answersFor(variant, fit.quantity), {
-      enabled: false,
-      method: 'percentage',
-      percentage: 25,
-    });
+  // One request per tap: a second tap while saving does nothing, and the
+  // inputs stay as they were if the save fails.
+  const handleSave = async () => {
+    if (fit.belowMinimum || saving || !onSave) return;
+    setSaving(true);
+    try {
+      await onSave(fit.items, config.answersFor(variant, fit.quantity), {
+        enabled: false,
+        method: 'percentage',
+        percentage: 25,
+      }, { budget: String(budgetUsd), variant });
+    } finally {
+      setSaving(false);
+    }
   };
 
   function renderExplorer(results: React.ReactNode) {
@@ -279,6 +303,7 @@ export default function BudgetFitExplorer({
         <Button
           variant="primary"
           onClick={handleSave}
+          loading={saving}
           className="w-full sm:w-auto"
         >
           <CheckCircle size={16} weight="fill" />
