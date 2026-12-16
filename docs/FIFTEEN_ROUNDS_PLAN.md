@@ -184,13 +184,13 @@ Keep 230/115 mm walls, footings under all walls, the 100 mm slab, hipped roof de
 | 03 Exact budget and chosen stages saved | Codex (Astra) + Claude card fix | `c84d5d8` | Payload tested with a mocked database; no signed-in save |
 | 04 Oversized uploads caught before sending | Codex (Astra) + Claude fallback fix | `004bb60` | 6 MB sheet: no request, recovery shown |
 | 05 Contingency is your own quote | Codex (Astra) | `ad670ab` | 8/8 boq-wizard browser tests |
-| 06 Resume an interrupted plan save | Codex stopped at its usage limit | — | Waits for Codex |
+| 06 Resume an interrupted plan save | Codex (Astra) + Claude fix for unmeasured rooms | `aa63bdd` | Blocked storage keeps results open; link carries only an ID; signed-in return tested in unit tests only |
 | 07 Fencing/paving choices after sign-in | Claude | `72ae22c` | Brick wall, $1,250.50, 19 m restored |
 | 08 Marketplace prices stay on the open product | Claude | `afe606f` | New spec fails on old code, passes on new |
-| 09 Funding claims on priced work | — | — | Waits for Codex |
+| 09 Funding claims on priced work | Codex (Astra) | `dcbe450` | Totals unchanged; marker stops at Interior when extras deferred; full-build wording only with all extras |
 | 10 PDF unit rates | Claude | `edd6e9b` | Text read back from both PDFs |
-| 11 Rate dates and sources | — | — | Waits for Codex |
+| 11 Rate dates and sources | Codex (Astra) + Claude "Edited or saved rate" fix | `9ccf8e4` | Lintel 6 Nov, rural sand delivered, edit shows user-entered rate |
 | 12 Load other budget tabs when opened | Claude | `1a0b39e` | 260.3 → 205.2 KB gzip; all tabs load |
 | 13 Search and share details | Claude | `6fee1e6` | Titles, canonicals, sitemap checked |
-| 14 Plan-result edits on a phone | — | — | Waits for Codex |
+| 14 Plan-result edits on a phone | Codex (Astra) | `70ef091` | 44 px targets, 12 px labels at 360 px; $0.0085 rate; sheet closes by Escape and swipe |
 | 15 Quick-project money maths tests | Claude | `4f6a43f` | Test-only |
