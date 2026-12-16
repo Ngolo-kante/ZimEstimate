@@ -107,7 +107,13 @@ export default function MarketplacePage() {
     }
     return new Set();
   });
-  const [selectedPriceDetail, setSelectedPriceDetail] = useState<PriceWithTrend | null>(null);
+  // Each answer is tagged with the material it is for, so a slow answer for the
+  // product someone tapped first can never show under the one they tapped next.
+  const [priceDetail, setPriceDetail] = useState<
+    { id: string; status: 'loading' | 'ready' | 'none' | 'error'; data?: PriceWithTrend }
+    | null
+  >(null);
+  const [priceDetailAttempt, setPriceDetailAttempt] = useState(0);
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [comparisonLoading, setComparisonLoading] = useState(false);
   const [comparisonRows, setComparisonRows] = useState<PriceComparison[]>([]);
@@ -133,19 +139,29 @@ export default function MarketplacePage() {
     return () => { active = false; };
   }, [materials]);
 
-  // Load detailed price when material is selected
+  // Load detailed price when material is selected. A response that arrives
+  // after the person switched product, or closed the panel, is dropped.
+  const selectedMaterialId = selectedMaterial?.id ?? null;
   useEffect(() => {
-    if (selectedMaterial) {
-      const loadDetail = async () => {
-        const detail = await getPriceWithTrend(selectedMaterial.id);
-        setSelectedPriceDetail(detail);
-      };
-      loadDetail();
-    } else {
+    if (!selectedMaterialId) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- reset derived state when selection clears
-      setSelectedPriceDetail(null);
+      setPriceDetail(null);
+      return;
     }
-  }, [selectedMaterial]);
+    let active = true;
+    setPriceDetail({ id: selectedMaterialId, status: 'loading' });
+    getPriceWithTrend(selectedMaterialId)
+      .then((data) => {
+        if (active) setPriceDetail(data ? { id: selectedMaterialId, status: 'ready', data } : { id: selectedMaterialId, status: 'none' });
+      })
+      .catch(() => {
+        if (active) setPriceDetail({ id: selectedMaterialId, status: 'error' });
+      });
+    return () => { active = false; };
+  }, [selectedMaterialId, priceDetailAttempt]);
+
+  const currentPriceDetail = priceDetail && priceDetail.id === selectedMaterialId ? priceDetail : null;
+  const selectedPriceDetail = currentPriceDetail?.status === 'ready' ? currentPriceDetail.data ?? null : null;
 
   const togglePriceAlert = useCallback((materialId: string) => {
     setPriceAlerts(prev => {
@@ -225,7 +241,7 @@ export default function MarketplacePage() {
 
     const matchCount = matches.length;
     success(matchCount > 0
-      ? `RFQ sent to ${matchCount} suppliers for ${selectedMaterial.name}`
+      ? `RFQ sent to ${matchCount} ${matchCount === 1 ? 'supplier' : 'suppliers'} for ${selectedMaterial.name}`
       : `RFQ created for ${selectedMaterial.name}. No suppliers matched yet.`);
     setShowProjectPicker(false);
     setIsRequestingQuote(false);
@@ -358,6 +374,20 @@ export default function MarketplacePage() {
                   </div>
 
                   {/* Live Price Card */}
+                  {(!currentPriceDetail || currentPriceDetail.status === 'loading') && (
+                    <p className="price-detail-state" role="status">Loading the current price…</p>
+                  )}
+                  {currentPriceDetail?.status === 'none' && (
+                    <p className="price-detail-state">No current price for this material yet.</p>
+                  )}
+                  {currentPriceDetail?.status === 'error' && (
+                    <p className="price-detail-state" role="alert">
+                      The price could not be loaded.{' '}
+                      <button type="button" className="price-detail-retry" onClick={() => setPriceDetailAttempt((n) => n + 1)}>
+                        Try again
+                      </button>
+                    </p>
+                  )}
                   {selectedPriceDetail && (
                     <div className="live-price-card">
                       <div className="price-main">
@@ -725,7 +755,7 @@ export default function MarketplacePage() {
                                   )}
                                 </span>
                                 <span className="supplier-count">
-                                  {supplierCount} suppliers
+                                  {supplierCount} {supplierCount === 1 ? 'supplier' : 'suppliers'}
                                 </span>
                                 <span className="last-updated">
                                   <Clock size={10} />
@@ -1257,6 +1287,27 @@ export default function MarketplacePage() {
           font-size: var(--text-sm);
           font-weight: var(--font-medium);
           color: var(--color-text);
+        }
+
+        .price-detail-state {
+          margin: 0 0 var(--space-4);
+          padding: var(--space-3) var(--space-4);
+          border: 1px solid var(--color-border-light);
+          border-radius: var(--radius-md);
+          font-size: 0.875rem;
+          color: var(--color-text-secondary);
+        }
+
+        .price-detail-retry {
+          min-height: 44px;
+          padding: 0 var(--space-2);
+          border: none;
+          background: none;
+          color: var(--color-link);
+          font: inherit;
+          font-weight: 600;
+          text-decoration: underline;
+          cursor: pointer;
         }
 
         /* Live Price Card */
