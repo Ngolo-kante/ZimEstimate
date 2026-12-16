@@ -2,7 +2,7 @@ import { priceQuickEstimate } from '@/lib/quick-projects/engine/boqEngine';
 import type { BOQItem as QuickLine, LaborConfig } from '@/lib/quick-projects/engine/types';
 import { isLaborCategory } from '@/lib/calculations/laborSubstages';
 import { groupBoqByStage } from '@/lib/boqPresentation';
-import { formatQuantity } from '@/lib/format';
+import { formatQuantity, formatUsd } from '@/lib/format';
 import { formatScopeLabel } from '@/lib/projects/projectList';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -143,6 +143,41 @@ function drawCostSplit(doc: jsPDF, yPos: number, margin: number, slices: PdfSlic
 }
 
 // Format currency
+/**
+ * A unit rate as the screen shows it: under a dollar it keeps up to four
+ * decimals, so 1,000 farm bricks at $0.045 read $0.045 next to $45.00 rather
+ * than a $0.05 rate that does not multiply out.
+ */
+export function formatPdfRate(amount: number, currency: 'USD' | 'ZWG'): string {
+    if (currency === 'USD') return formatUsd(amount);
+    const small = amount !== 0 && Math.abs(amount) < 1;
+    return `ZiG ${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: small ? 4 : 2 })}`;
+}
+
+export const PDF_UNPRICED = 'Add from your quote';
+
+/**
+ * Quantity, rate and total cells for one BOQ line. A line with a quantity but
+ * no rate is not $0.00 of work: it says to add the quote, and its total is a
+ * dash so the stage subtotal visibly leaves it out. A zero quantity is still
+ * a real, priced zero.
+ */
+export function pdfLineCells(
+    line: { quantity: number; unit: string; unitPrice: number; total: number; labour?: boolean },
+    currency: 'USD' | 'ZWG',
+): { quantity: string; rate: string; total: string; unpriced: boolean } {
+    const quantity = `${Number(line.quantity).toLocaleString('en-US', { maximumFractionDigits: 3 })} ${line.unit}`;
+    const unpriced = !line.labour && Number(line.quantity) > 0 && !(Number(line.unitPrice) > 0);
+    if (unpriced) return { quantity, rate: PDF_UNPRICED, total: '—', unpriced };
+    return { quantity, rate: formatPdfRate(Number(line.unitPrice) || 0, currency), total: formatCurrency(Number(line.total) || 0, currency), unpriced };
+}
+
+/** "Roofing" or, when some lines still need a quote, "Roofing (excludes 2 unpriced lines)". */
+function stageHeading(label: string, unpricedLines: number): string {
+    if (!unpricedLines) return label;
+    return `${label} (excludes ${unpricedLines} unpriced line${unpricedLines === 1 ? '' : 's'})`;
+}
+
 function formatCurrency(amount: number, currency: 'USD' | 'ZWG'): string {
     if (currency === 'ZWG') {
         return `ZiG ${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -390,21 +425,25 @@ export function generateBOQPDF(
         doc.setTextColor(255, 255, 255);
         doc.setFontSize(10);
         doc.setFont('helvetica', 'bold');
-        doc.text(categoryLabels[category] || category, margin + 5, yPos + 5.5);
+        const cells = categoryItems.map((item) => pdfLineCells({
+            quantity: Number(item.quantity),
+            unit: item.unit,
+            unitPrice: opts.currency === 'USD' ? Number(item.unit_price_usd) : Number(item.unit_price_zwg),
+            total: opts.currency === 'USD' ? Number(item.total_usd) : Number(item.total_zwg),
+            labour: isLaborCategory(item.category),
+        }, opts.currency));
+        doc.text(stageHeading(categoryLabels[category] || category, cells.filter((c) => c.unpriced).length), margin + 5, yPos + 5.5);
         doc.text(formatCurrency(categoryTotal, opts.currency), pageWidth - margin - 5, yPos + 5.5, { align: 'right' });
 
         yPos += 10;
 
         // Category items table
         const tableData = categoryItems.flatMap((item, index) => {
-            const unitPrice = opts.currency === 'USD' ? Number(item.unit_price_usd) : Number(item.unit_price_zwg);
-            const total = opts.currency === 'USD' ? Number(item.total_usd) : Number(item.total_zwg);
-
             const row = [
                 materialCell(item.material_name, item.notes),
-                `${Number(item.quantity).toLocaleString()} ${item.unit}`,
-                formatCurrency(unitPrice, opts.currency),
-                formatCurrency(total, opts.currency),
+                cells[index].quantity,
+                cells[index].rate,
+                cells[index].total,
             ];
             return isLaborCategory(item.category) && (index === 0 || !isLaborCategory(categoryItems[index - 1].category))
                 ? [[{ content: 'Labour', colSpan: 4, styles: { fontStyle: 'bold' as const, textColor: [100, 100, 100] as [number, number, number] } }], row] : [row];
@@ -707,20 +746,24 @@ function buildBOQDocument(data: VisionBOQData, currency: 'USD' | 'ZWG'): jsPDF {
         doc.setTextColor(255, 255, 255);
         doc.setFontSize(10);
         doc.setFont('helvetica', 'bold');
-        doc.text(categoryLabels[category] || category, margin + 5, yPos + 5.5);
+        const cells = categoryItems.map((item) => {
+            const unitPrice = currency === 'USD' ? item.unit_price_usd : item.unit_price_zwg;
+            return pdfLineCells({
+                quantity: item.quantity, unit: item.unit, unitPrice, total: item.quantity * unitPrice,
+                labour: isLaborCategory(item.category),
+            }, currency);
+        });
+        doc.text(stageHeading(categoryLabels[category] || category, cells.filter((c) => c.unpriced).length), margin + 5, yPos + 5.5);
         doc.text(formatCurrency(categoryTotal, currency), pageWidth - margin - 5, yPos + 5.5, { align: 'right' });
 
         yPos += 10;
 
         const tableData = categoryItems.flatMap((item, index) => {
-            const unitPrice = currency === 'USD' ? item.unit_price_usd : item.unit_price_zwg;
-            const total = item.quantity * unitPrice;
-
             const row = [
                 materialCell(item.material_name, item.note),
-                `${item.quantity.toLocaleString()} ${item.unit}`,
-                formatCurrency(unitPrice, currency),
-                formatCurrency(total, currency),
+                cells[index].quantity,
+                cells[index].rate,
+                cells[index].total,
             ];
             return isLaborCategory(item.category) && (index === 0 || !isLaborCategory(categoryItems[index - 1].category))
                 ? [[{ content: 'Labour', colSpan: 4, styles: { fontStyle: 'bold' as const, textColor: [100, 100, 100] as [number, number, number] } }], row] : [row];
