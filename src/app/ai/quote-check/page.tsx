@@ -3,7 +3,7 @@ import QuoteCheckClient from './QuoteCheckClient';
 
 export const metadata: Metadata = {
   title: 'Check a builder’s quote | ZimEstimate',
-  description: 'Photograph a builder’s or hardware quote and see each price against current Harare market prices.',
+  description: 'Compare a builder’s or hardware store’s quote with Harare supplier listings and catalogue references. See the source and date for each comparison.',
 };
 
 export default function QuoteCheckPage() {

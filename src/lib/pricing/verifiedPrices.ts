@@ -315,6 +315,24 @@ export const UNVERIFIED_NOTES: Record<string, string> = {
   ...WATER_TANK_PRICE_NOTES,
 };
 
+export function verifiedCheckDate(entry: VerifiedPrice): string {
+  return entry.checkedOn ?? VERIFIED_PRICES_CHECKED_ON;
+}
+
+const rateDate = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC',
+});
+
+/** Catalogue dates are calendar days. Never shift them into the reader's time zone. */
+export function catalogueRateLabel(verified: boolean, date?: string | null): string {
+  const source = verified ? 'Supplier listing' : 'Catalogue reference';
+  const day = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(date) : null;
+  if (!day || !Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== date) {
+    return `${source} · Date unavailable`;
+  }
+  return `${source} · ${verified ? 'Checked' : 'Updated'} ${rateDate.format(day)}`;
+}
+
 /** A verified price, if one exists, in the shape the rest of the app uses. */
 export function getVerifiedPrice(materialId: string) {
   const verified = VERIFIED_PRICES.find((entry) => entry.materialId === materialId);
@@ -326,7 +344,7 @@ export function getVerifiedPrice(materialId: string) {
     // Same rate the rest of the static catalogue uses, so USD and ZWG stay
     // consistent with each other across the app.
     priceZwg: Number((verified.priceUsd * 30).toFixed(2)),
-    lastUpdated: verified.checkedOn ?? VERIFIED_PRICES_CHECKED_ON,
+    lastUpdated: verifiedCheckDate(verified),
     inStock: true,
   };
 }

@@ -1,5 +1,5 @@
 import { getBestPrice, getMaterialById } from '@/lib/materials';
-import { VERIFIED_PRICES, VERIFIED_PRICES_CHECKED_ON } from '@/lib/pricing/verifiedPrices';
+import { VERIFIED_PRICES, verifiedCheckDate } from '@/lib/pricing/verifiedPrices';
 
 /**
  * Compares a builder's or supplier's quote with market prices, line by line.
@@ -33,8 +33,10 @@ export interface MarketRange {
   lowUsd: number;
   highUsd: number;
   midUsd: number;
-  /** true: checked against live supplier listings; false: an older reference price. */
+  /** True for a supplier check, false for a catalogue reference. */
   verified: boolean;
+  /** Both endpoints were calculated from one rate instead of observed. */
+  estimated: boolean;
   checkedOn: string;
 }
 
@@ -55,31 +57,23 @@ export const HIGH_TOLERANCE = 1.1;
 export const LOW_TOLERANCE = 0.85;
 /* An older reference price is a single point; widened so it is a range. */
 const OLDER_PRICE_SPREAD = 0.2;
-/* A current price that is a single point — one listing, or converted from
-   another pack size — is widened less: it is current, but one shop's. */
+/* A single listing or a rate converted from another pack size is widened less. */
 const SINGLE_PRICE_SPREAD = 0.1;
 
 export function marketRange(materialId: string): MarketRange | null {
   const verified = VERIFIED_PRICES.find((entry) => entry.materialId === materialId);
   // Listings in a different size give only the converted price per unit, and
   // one listing (or several at the same price) gives no spread of its own.
-  if (verified && (verified.sourcesInOtherUnits || new Set(verified.sources.map((s) => s.priceUsd)).size < 2)) {
-    return {
-      lowUsd: verified.priceUsd * (1 - SINGLE_PRICE_SPREAD),
-      highUsd: verified.priceUsd * (1 + SINGLE_PRICE_SPREAD),
-      midUsd: verified.priceUsd,
-      verified: true,
-      checkedOn: VERIFIED_PRICES_CHECKED_ON,
-    };
-  }
   if (verified) {
     const prices = verified.sources.map((s) => s.priceUsd);
+    const estimated = verified.sourcesInOtherUnits || new Set(prices).size < 2;
     return {
-      lowUsd: Math.min(...prices),
-      highUsd: Math.max(...prices),
+      lowUsd: estimated ? verified.priceUsd * (1 - SINGLE_PRICE_SPREAD) : Math.min(...prices),
+      highUsd: estimated ? verified.priceUsd * (1 + SINGLE_PRICE_SPREAD) : Math.max(...prices),
       midUsd: verified.priceUsd,
       verified: true,
-      checkedOn: VERIFIED_PRICES_CHECKED_ON,
+      estimated,
+      checkedOn: verifiedCheckDate(verified),
     };
   }
   const best = getBestPrice(materialId);
@@ -89,6 +83,7 @@ export function marketRange(materialId: string): MarketRange | null {
     highUsd: best.priceUsd * (1 + OLDER_PRICE_SPREAD),
     midUsd: best.priceUsd,
     verified: false,
+    estimated: true,
     checkedOn: best.lastUpdated,
   };
 }
@@ -106,7 +101,7 @@ export function checkLine(line: QuoteLine, match: LineMatch): CheckedLine {
   };
 
   if (!(line.unitPriceUsd !== null && line.unitPriceUsd > 0)) {
-    return { ...base, verdict: 'unchecked', reason: 'No price on the quote for this line.' };
+    return { ...base, verdict: 'unchecked', reason: 'No unit price entered. Add from your quote.' };
   }
   if (!material) {
     return { ...base, verdict: 'unchecked', reason: 'We do not have a price for this exact item and size yet.' };
@@ -128,6 +123,7 @@ export function checkLine(line: QuoteLine, match: LineMatch): CheckedLine {
   };
   const price = line.unitPriceUsd;
   const older = market.verified ? '' : ' (compared with an older price, so treat as a rough guide)';
+  const bounds = `${usd(market.lowUsd)}–${usd(market.highUsd)}`;
 
   if (price > market.highUsd * HIGH_TOLERANCE) {
     const overByUsd = Math.max(0, (price - market.highUsd) * (line.quantity || 0));
@@ -136,7 +132,7 @@ export function checkLine(line: QuoteLine, match: LineMatch): CheckedLine {
       market,
       verdict: 'high',
       overByUsd,
-      reason: `${usd(price)} against a market range of ${usd(market.lowUsd)}–${usd(market.highUsd)}${older}.`,
+      reason: `${usd(price)} against a range of ${bounds}${older}.`,
     };
   }
   if (price < market.lowUsd * LOW_TOLERANCE) {
@@ -144,14 +140,14 @@ export function checkLine(line: QuoteLine, match: LineMatch): CheckedLine {
       ...base,
       market,
       verdict: 'low',
-      reason: `Below the market range of ${usd(market.lowUsd)}–${usd(market.highUsd)} — worth checking it is the same grade and size${older}.`,
+      reason: `Below the range of ${bounds} — worth checking it is the same grade and size${older}.`,
     };
   }
   return {
     ...base,
     market,
     verdict: 'fair',
-    reason: `Within the market range of ${usd(market.lowUsd)}–${usd(market.highUsd)}${older}.`,
+    reason: `Within the range of ${bounds}${older}.`,
   };
 }
 

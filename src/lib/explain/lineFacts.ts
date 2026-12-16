@@ -1,6 +1,6 @@
 import { BOQ_ASSUMPTIONS, normalizeLocationType } from '@/lib/calculations/assumptions';
+import { estimateRateDetails } from '@/lib/calculations';
 import { getMaterialById } from '@/lib/materials';
-import { getVerifiedPrice, VERIFIED_PRICES_CHECKED_ON } from '@/lib/pricing/verifiedPrices';
 import { ROOF_COVERINGS } from '@/lib/calculations/roofingOptions';
 
 /**
@@ -99,7 +99,8 @@ export function buildLineFacts(line: ExplainLineInput, project: ExplainProjectIn
   facts.push(`Line: ${line.quantity} × ${line.materialName} (${line.unit}) at $${line.unitPriceUsd.toFixed(2)} each = $${(line.quantity * line.unitPriceUsd).toFixed(2)}.`);
   facts.push(`Estimate section this line is listed under: ${STAGE_LABELS[line.stage] ?? line.stage}.`);
   if (material?.specifications) facts.push(`Specification: ${material.specifications}.`);
-  const note = line.note?.replace(/\[Enablement Cost\]\s*/g, '').trim();
+  const rate = estimateRateDetails({ ...line, category: line.stage }, location);
+  const note = rate.note.replace(/\[Enablement Cost\]\s*/g, '').trim();
   if (note) facts.push(`What this line covers, in the calculator's words: "${note}". Other lines in the same section may cover other parts of the work.`);
   if (line.calculatedQuantity !== undefined && line.calculatedQuantity !== line.quantity) {
     facts.push(`The calculator worked out ${line.calculatedQuantity}; the person changed it to ${line.quantity}.`);
@@ -114,11 +115,6 @@ export function buildLineFacts(line: ExplainLineInput, project: ExplainProjectIn
 
   facts.push(...assumptionsFor(line.materialId, line.stage, location, economy));
 
-  const verified = getVerifiedPrice(line.materialId);
-  if (verified && Math.abs(verified.priceUsd - line.unitPriceUsd) < 0.005) {
-    facts.push(`Price: taken from prices listed by Harare suppliers, checked ${VERIFIED_PRICES_CHECKED_ON}.`);
-  } else if (line.unitPriceUsd > 0) {
-    facts.push('Price: a reference price from our catalogue, or one the person entered.');
-  }
+  facts.push(`Price: ${rate.basis}.`);
   return facts;
 }

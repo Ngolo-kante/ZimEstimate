@@ -1,4 +1,6 @@
-import { applyLocationPrices } from '@/lib/pricing/locationPrices';
+import { applyLocationPrices, locationPrice } from '@/lib/pricing/locationPrices';
+import { catalogueRateLabel, VERIFIED_SUPPLIER_ID } from '@/lib/pricing/verifiedPrices';
+import { OWN_FIGURE_NOTE } from '@/lib/projectFees';
 import {
   DetailedRoom,
   DetectedRoom,
@@ -13,7 +15,7 @@ import {
 } from '@/lib/vision/types';
 import { getBestPrice } from '@/lib/materials';
 import { DEFAULT_ROOF_COVERING, DEFAULT_ROOF_SHAPE, ROOF_COVERINGS, ROOF_SHAPES, type RoofCovering, type RoofShape } from './roofingOptions';
-import { laborCategoryFor, laborLines, type LaborQuantities, type LaborRates } from './laborSubstages';
+import { isLaborCategory, isTradeLaborLine, laborCategoryFor, laborLines, type LaborQuantities, type LaborRates } from './laborSubstages';
 import { addLaterItemFor } from '@/lib/estimators/addLater';
 import {
   BOQ_ASSUMPTIONS,
@@ -1401,6 +1403,43 @@ export function generateBOQ(
   }
 
   return allItems;
+}
+
+/** Describe the applied rate without changing the calculation note saved with the line. */
+export function estimateRateDetails(line: {
+  materialId: string;
+  unitPriceUsd: number;
+  category?: string;
+  note?: string;
+  rateEdited?: boolean;
+}, locationType?: string) {
+  const { materialId, unitPriceUsd, note = '' } = line;
+  const location = normalizeLocationType(locationType);
+  const delivered = locationPrice(materialId, location);
+  const ownFigure = line.rateEdited || note.trimEnd().endsWith(OWN_FIGURE_NOTE);
+  const labour = isLaborCategory(line.category) || isTradeLaborLine(materialId);
+  // A delivered rate replaces the city rate, even if an edit later matches the city price.
+  const catalogue = delivered || labour ? undefined : getBestPrice(materialId);
+  const expected = delivered ?? catalogue;
+  const missing = !ownFigure && unitPriceUsd <= 0;
+
+  if (missing || ownFigure || (expected && unitPriceUsd !== expected.priceUsd)) {
+    // The calculator appends the original delivery assumption to the quantity note.
+    const quantityNote = delivered ? note.replace(` · ${delivered.note}`, '').replace(delivered.note, '') : note;
+    return {
+      // Only a known edit is the person's own. A saved line reopened after the
+      // catalogue moved also differs, without anyone having typed a rate.
+      basis: missing ? 'Add from your quote'
+        : ownFigure ? 'User-entered rate · Date unavailable'
+        : 'Edited or saved rate · Date unavailable',
+      note: quantityNote,
+    };
+  }
+  if (labour) return { basis: 'Labour allowance · Date unavailable', note };
+  if (delivered) return { basis: `Delivered allowance (${location}) · Date unavailable`, note };
+  if (!catalogue) return { basis: 'Rate source unavailable · Date unavailable', note };
+  const source = catalogueRateLabel(catalogue.supplierId === VERIFIED_SUPPLIER_ID, catalogue.lastUpdated);
+  return { basis: note.startsWith('[Enablement Cost]') ? `Planning allowance · ${source}` : source, note };
 }
 
 // ============================================

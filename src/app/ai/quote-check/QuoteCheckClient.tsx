@@ -23,6 +23,7 @@ import PdfViewer from '@/components/ui/PdfViewer';
 import { prepareImageForUpload } from '@/lib/compressImage';
 import { captureProductEvent } from '@/lib/productAnalytics';
 import type { ScannedBoq } from '@/lib/vision/boq-scan';
+import { catalogueRateLabel } from '@/lib/pricing/verifiedPrices';
 import type { CheckedLine, QuoteCheckSummary, QuoteLine, Verdict } from '@/lib/quotes/marketCheck';
 import { ArrowLeft, UploadSimple, Camera, Trash, CircleNotch, Plus, Scales } from '@phosphor-icons/react';
 
@@ -34,9 +35,9 @@ interface EditableLine extends QuoteLine {
 }
 
 const VERDICT_LABEL: Record<Verdict, string> = {
-  high: 'Above market',
-  fair: 'Within market',
-  low: 'Below market',
+  high: 'Above range',
+  fair: 'Within range',
+  low: 'Below range',
   unchecked: 'Not checked',
 };
 
@@ -149,8 +150,8 @@ function QuoteCheckContent() {
       <header className="head">
         <h1>Check a quote</h1>
         <p>
-          Got a quote from a builder or hardware? Photograph it and see each price against what
-          materials cost in Harare right now.
+          Photograph a builder’s or hardware store’s quote to compare each price with
+          Harare supplier listings and catalogue reference prices.
         </p>
       </header>
 
@@ -235,7 +236,7 @@ function QuoteCheckContent() {
             ) : summary.high > 0 ? (
               <>
                 <p className="big">
-                  {summary.high} of {summary.checked} checked line{summary.checked === 1 ? '' : 's'} {summary.high === 1 ? 'is' : 'are'} above the market range
+                  {summary.high} of {summary.checked} checked line{summary.checked === 1 ? '' : 's'} {summary.high === 1 ? 'is' : 'are'} above the comparison range
                 </p>
                 <p>
                   Together about <strong>{wholeMoney(summary.overByUsd)}</strong> more than the top of the range,
@@ -243,7 +244,9 @@ function QuoteCheckContent() {
                 </p>
               </>
             ) : (
-              <p className="big">All {summary.checked} checked line{summary.checked === 1 ? '' : 's'} are within or below the market range.</p>
+              <p className="big">
+                {summary.checked === 1 ? 'The checked line is' : `All ${summary.checked} checked lines are`} within or below the comparison range.
+              </p>
             )}
             {summary.unchecked > 0 && (
               <p className="muted">{summary.unchecked} line{summary.unchecked === 1 ? '' : 's'} could not be compared — shown at the bottom.</p>
@@ -263,10 +266,16 @@ function QuoteCheckContent() {
                   <div className="result-meta">
                     {line.quantity.toLocaleString()} {line.unit}
                     {line.unitPriceUsd !== null && <> × {money(line.unitPriceUsd)}</>}
-                    {line.materialName && line.materialName.toLowerCase() !== line.description.toLowerCase() && (
+                    {line.market && line.materialName && line.materialName.toLowerCase() !== line.description.toLowerCase() && (
                       <> · compared with <em>{line.materialName}</em></>
                     )}
                   </div>
+                  {line.market && (
+                    <div className="result-meta">
+                      {catalogueRateLabel(line.market.verified, line.market.checkedOn)}
+                      {line.market.estimated && ' · Estimated range from one rate'}
+                    </div>
+                  )}
                   <p className="reason">
                     {line.reason}
                     {line.verdict === 'high' && line.overByUsd >= 1 && <> About <strong>{wholeMoney(line.overByUsd)}</strong> over on this line.</>}
@@ -276,10 +285,8 @@ function QuoteCheckContent() {
           </ul>
 
           <p className="fine">
-            Market ranges come from prices listed by Harare suppliers{checked.find((l) => l.market?.verified)?.market?.checkedOn
-              ? `, checked ${checked.find((l) => l.market?.verified)?.market?.checkedOn}` : ''}. A price above the range is
-            a question to ask, not proof of overcharging — delivery, small quantities and a builder&rsquo;s margin are all
-            fair reasons for a higher price.
+            Use these ranges as a guide. Ask about higher prices, as delivery, small quantities
+            and a builder&rsquo;s margin can all add to the cost.
           </p>
 
           <div className="actions">
@@ -356,8 +363,8 @@ function QuoteCheckContent() {
         .result.high { border-left: 4px solid var(--color-warning); }
         .result.unchecked { opacity: 0.8; }
         .result-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
-        .result-top .desc { font-weight: 600; color: var(--color-text); }
-        .chip { flex-shrink: 0; font-size: 0.72rem; font-weight: 700; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+        .result-top .desc { font-weight: 600; color: var(--color-text); overflow-wrap: anywhere; }
+        .chip { flex-shrink: 0; font-size: 0.75rem; font-weight: 700; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
         .chip.high { background: var(--color-warning-muted, var(--pw-fill-fffbeb)); color: var(--color-warning); }
         .chip.fair { background: var(--color-success-muted, var(--pw-fill-ecfdf5)); color: var(--color-success); }
         .chip.low { background: var(--color-background); color: var(--color-accent); }

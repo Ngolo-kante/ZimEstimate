@@ -9,6 +9,7 @@
 import { useEffect, useState } from 'react';
 import { CircleNotch } from '@phosphor-icons/react';
 import { useBoqWizardStore, type BOQItem } from '@/store/boqWizardStore';
+import { estimateRateDetails } from '@/lib/calculations';
 import { captureProductEvent } from '@/lib/productAnalytics';
 import type { LineExplanation } from '@/lib/explain/explainLine';
 
@@ -36,10 +37,13 @@ export function LineWhyButton({ open, onToggle, name }: { open: boolean; onToggl
 export function LineWhyPanel({ item, stage }: { item: BOQItem; stage: string }) {
   const projectDetails = useBoqWizardStore((s) => s.projectDetails);
   const selectedStages = useBoqWizardStore((s) => s.selectedStages);
-  const key = [item.materialId, item.quantity, item.actualPriceUsd, stage].join('|');
+  const rate = estimateRateDetails({
+    materialId: item.materialId, unitPriceUsd: item.actualPriceUsd, category: stage, note: item.description,
+  }, projectDetails.locationType);
+  const key = [item.materialId, item.quantity, item.actualPriceUsd, stage, projectDetails.locationType, rate.basis].join('|');
   const [explanation, setExplanation] = useState<LineExplanation | null>(() => explained.get(key) ?? null);
   const [failed, setFailed] = useState(false);
-  const note = stripTag(item.description);
+  const note = stripTag(rate.note);
 
   useEffect(() => {
     if (explained.has(key)) { setExplanation(explained.get(key)!); return; }
@@ -58,7 +62,7 @@ export function LineWhyPanel({ item, stage }: { item: BOQItem; stage: string }) 
               unit: item.unit,
               unitPriceUsd: item.actualPriceUsd,
               stage,
-              note,
+              note: rate.note,
               calculatedQuantity: item.calculatedQuantity,
             },
             project: {
@@ -88,6 +92,7 @@ export function LineWhyPanel({ item, stage }: { item: BOQItem; stage: string }) 
 
   return (
     <div className="rounded-lg border border-[var(--color-border-light)] bg-[var(--color-background)] px-3 py-2.5 text-xs leading-relaxed text-[var(--color-text-muted)]">
+      <p className="font-semibold text-[var(--color-text)]">{rate.basis}</p>
       {note && (
         <p>
           <span className="font-bold text-[var(--color-text)]">Worked out from: </span>

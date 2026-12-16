@@ -1,7 +1,7 @@
 'use client';
 
 import { isLaborCategory } from '@/lib/calculations/laborSubstages';
-import type { pricedPlanAreas } from '@/lib/calculations';
+import { estimateRateDetails, type pricedPlanAreas } from '@/lib/calculations';
 import { formatQuantity } from '@/lib/format';
 import { groupBoqByStage } from '@/lib/boqPresentation';
 import { Fragment, useState, useMemo, useEffect, useRef } from 'react';
@@ -30,8 +30,6 @@ import { GeneratedBOQItem, ProjectInfo, VisionConfig, DetectedRoom, normalizeCon
 import ReviewWorkspace from '@/components/boq/ReviewWorkspace';
 import { useBoqWizardStore } from '@/store/boqWizardStore';
 import { loadPdfExport, PDF_LOAD_ERROR } from '@/lib/loadPdfExport';
-import { getBestPrice } from '@/lib/materials';
-import { getVerifiedPrice, VERIFIED_PRICES_CHECKED_ON } from '@/lib/pricing/verifiedPrices';
 import { newVisionSave, visionAuthUrl, writeVisionSave, type PendingVisionSave } from '@/lib/vision/pendingSave';
 
 interface BOQResultsStepProps {
@@ -85,19 +83,6 @@ const stripEnablementTag = (note: string) =>
     ? note.replace(ENABLEMENT_ITEM_TAG, '').trim()
     : note;
 
-const priceBasis = (item: GeneratedBOQItem): string => {
-  if (item.unitPriceUsd <= 0) return 'Price needed';
-  if (isLaborCategory(item.category)) return 'Labour allowance';
-  if (item.calculationNote.startsWith(ENABLEMENT_ITEM_TAG)) return 'Planning allowance';
-  const cataloguePrice = getBestPrice(item.materialId);
-  if (!cataloguePrice || Math.abs(cataloguePrice.priceUsd - item.unitPriceUsd) >= 0.005) {
-    return 'Edited rate';
-  }
-  return getVerifiedPrice(item.materialId)
-    ? `Supplier listing checked ${VERIFIED_PRICES_CHECKED_ON}`
-    : 'Catalogue reference rate';
-};
-
 const buildLocationLabel = (projectInfo: ProjectInfo) => {
   const parts = [
     projectInfo.locationType ? LOCATION_TYPE_LABELS[projectInfo.locationType] || projectInfo.locationType : '',
@@ -136,6 +121,8 @@ export default function BOQResultsStep({
   const geotechDocument = useBoqWizardStore((state) => state.geotechDocument);
   const updateProjectDetails = useBoqWizardStore((state) => state.updateProjectDetails);
   const [editingState, setEditingState] = useState<EditingState>({ itemId: null, field: null, value: '' });
+  // isEdited also covers quantity, name and unit changes. Track only rate edits here.
+  const [editedRates, setEditedRates] = useState<Set<string>>(() => new Set());
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
   const [showSavePrompt, setShowSavePrompt] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -227,6 +214,8 @@ export default function BOQResultsStep({
     if (editingState.field === 'quantity') {
       onItemUpdate(editingState.itemId, { quantity: numValue });
     } else if (editingState.field === 'unitPriceUsd') {
+      const id = editingState.itemId;
+      setEditedRates((previous) => new Set(previous).add(id));
       // Update both USD and ZWG (using 30:1 rate)
       onItemUpdate(editingState.itemId, {
         unitPriceUsd: numValue,
@@ -539,6 +528,13 @@ export default function BOQResultsStep({
                   <tbody>
                     {groupedItems[category].map((item, index) => {
                       const isEnablement = item.calculationNote.startsWith(ENABLEMENT_ITEM_TAG);
+                      const rate = estimateRateDetails({
+                        materialId: item.materialId,
+                        unitPriceUsd: item.unitPriceUsd,
+                        category: item.category,
+                        note: item.calculationNote,
+                        rateEdited: editedRates.has(item.id),
+                      }, config.locationType || projectInfo.locationType);
                       return (
                       <Fragment key={item.id}>
                       {isLaborCategory(item.category) && (index === 0 || !isLaborCategory(groupedItems[category][index - 1].category)) && <tr><th colSpan={6} scope="colgroup" className="text-left text-xs text-[var(--pw-ink-slate-500)]">Labour</th></tr>}
@@ -565,8 +561,8 @@ export default function BOQResultsStep({
                             {isEnablement && (
                               <span className="enablement-chip">Enablement Cost</span>
                             )}
-                            {item.calculationNote && (
-                              <span className="calc-note">{stripEnablementTag(item.calculationNote)}</span>
+                            {rate.note && (
+                              <span className="calc-note">{stripEnablementTag(rate.note)}</span>
                             )}
                           </div>
                         </td>
@@ -641,7 +637,7 @@ export default function BOQResultsStep({
                                 {formatPrice(item.unitPriceUsd, item.unitPriceZwg)}
                                 <PencilSimple size={12} className="edit-icon" />
                               </button>
-                              <span className="price-basis">{priceBasis(item)}</span>
+                              <span className="price-basis">{rate.basis}</span>
                             </div>
                           )}
                         </td>
@@ -997,7 +993,10 @@ export default function BOQResultsStep({
         }
 
         .price-basis {
-          font-size: 0.7rem;
+          white-space: normal;
+          text-align: left;
+          max-width: 24ch;
+          font-size: 0.75rem;
           color: var(--color-text-muted);
         }
 
