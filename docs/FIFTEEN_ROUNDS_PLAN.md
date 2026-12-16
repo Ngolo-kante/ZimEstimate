@@ -173,3 +173,24 @@ Keep 230/115 mm walls, footings under all walls, the 100 mm slab, hipped roof de
 - Supply or confirm three dimensioned Zimbabwean drawings and one hand take-off for independent checks of rooms, walls, openings and quantities (`docs/RESUME_PLAN.md:26–33`).
 - Arrange a physical phone pass from an ad browser through upload, keyboard editing and save, and provide a dedicated authenticated CI account (`docs/RESUME_PLAN.md:39–40`).
 - Decide whether saved BOQ lines need permanent source and quote history. That requires additional stored data (`docs/UI_UX_FIVE_MINUTE_SPRINTS.md:126`).
+
+## Progress · 16 December 2026
+
+| Round | Built by | Commit | Browser check |
+|---|---|---|---|
+| Home: flat hero, whole start-card text | Claude | `c2527b8` | Grid gone, four descriptions fit at 375 px |
+| 01 Budgets keep their value | Codex (Astra) + Claude fix for "500." | `0ee4c80` | $500.25 kept; −$500 refused; solar asks for whole dollars |
+| 02 Priced floor area on plan results | Codex (Astra) | `2d0485f` | 90 + 70 m² → 160 m² on screen and in WhatsApp text |
+| 03 Exact budget and chosen stages saved | Codex (Astra) + Claude card fix | `c84d5d8` | Payload tested with a mocked database; no signed-in save |
+| 04 Oversized uploads caught before sending | Codex (Astra) + Claude fallback fix | `004bb60` | 6 MB sheet: no request, recovery shown |
+| 05 Contingency is your own quote | Codex (Astra) | `ad670ab` | 8/8 boq-wizard browser tests |
+| 06 Resume an interrupted plan save | Codex stopped at its usage limit | — | Waits for Codex |
+| 07 Fencing/paving choices after sign-in | Claude | `72ae22c` | Brick wall, $1,250.50, 19 m restored |
+| 08 Marketplace prices stay on the open product | Claude | `afe606f` | New spec fails on old code, passes on new |
+| 09 Funding claims on priced work | — | — | Waits for Codex |
+| 10 PDF unit rates | Claude | `edd6e9b` | Text read back from both PDFs |
+| 11 Rate dates and sources | — | — | Waits for Codex |
+| 12 Load other budget tabs when opened | Claude | `1a0b39e` | 260.3 → 205.2 KB gzip; all tabs load |
+| 13 Search and share details | Claude | `6fee1e6` | Titles, canonicals, sitemap checked |
+| 14 Plan-result edits on a phone | — | — | Waits for Codex |
+| 15 Quick-project money maths tests | Claude | `4f6a43f` | Test-only |
