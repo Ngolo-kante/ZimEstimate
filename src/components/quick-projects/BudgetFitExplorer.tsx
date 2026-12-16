@@ -1,5 +1,6 @@
 'use client';
 
+import { parseBudgetInput } from '@/lib/estimators/budgetInput';
 import { formatUsd } from '@/lib/format';
 
 import Button from '@/components/ui/Button';
@@ -61,7 +62,7 @@ interface BudgetFitExplorerProps {
 }
 
 const money = (value: number) =>
-  `${formatUsd(value, { wholeDollars: true })}`;
+  formatUsd(value, { wholeDollars: Number.isInteger(value) });
 
 export default function BudgetFitExplorer({
   config,
@@ -73,26 +74,31 @@ export default function BudgetFitExplorer({
   const [budgetInput, setBudgetInput] = useState(initialBudget);
   const [variant, setVariant] = useState(config.variants[0]?.value ?? '');
 
-  const budgetUsd = Number(budgetInput.replace(/[^0-9]/g, '')) || 0;
+  const { amount: budgetUsd, error: budgetError } = parseBudgetInput(budgetInput);
 
   /* Cheap enough to run on every keystroke: the search is a few dozen calls to
      a pure function, which is why there is no debounce here. */
   const fit = useMemo(
-    () =>
-      fitQuantityToBudget({
+    () => {
+      if (budgetUsd === null) return null;
+      return fitQuantityToBudget({
         budgetUsd,
         answersFor: (quantity) => config.answersFor(variant, quantity),
         generate: config.generate,
         min: config.min,
         max: config.max,
         step: config.step,
-      }),
+      });
+    },
     [budgetUsd, variant, config],
   );
+
+  if (!fit || budgetUsd === null) return renderExplorer(null);
 
   const costedItems = fit.items.filter((item) => item.included !== false && !item.owned);
 
   const handleSave = () => {
+    if (fit.belowMinimum) return;
     onSave?.(fit.items, config.answersFor(variant, fit.quantity), {
       enabled: false,
       method: 'percentage',
@@ -100,8 +106,8 @@ export default function BudgetFitExplorer({
     });
   };
 
-  return (
-    <div className="budget-fit-explorer min-w-0 space-y-4">
+  function renderExplorer(results: React.ReactNode) {
+    return <div className="budget-fit-explorer min-w-0 space-y-4">
       {onBack && (
         <button
           type="button"
@@ -117,14 +123,22 @@ export default function BudgetFitExplorer({
         <h2 className="text-[0.88rem] font-extrabold uppercase tracking-[0.08em] text-[var(--color-heading)] mb-3">Your budget</h2>
         <Input
           label="AVAILABLE BUDGET (USD)"
-          icon={<span>$</span>}
+          icon={/\$|USD/i.test(budgetInput) ? undefined : <span>$</span>}
           type="text"
-          inputMode="numeric"
-          value={budgetUsd ? budgetUsd.toLocaleString('en-US') : ''}
+          inputMode="decimal"
+          value={budgetInput}
+          style={{ fontSize: 16, minHeight: 44 }}
+          aria-invalid={!!budgetError}
+          aria-describedby={budgetError ? 'fit-budget-error' : undefined}
           onChange={(event) => setBudgetInput(event.target.value)}
           placeholder="Enter amount"
         />
-        {budgetUsd > 0 && (
+        {budgetError && (
+          <p id="fit-budget-error" role="alert" className="mt-1 text-xs text-[var(--color-validation-text)]">
+            {budgetError}
+          </p>
+        )}
+        {fit && (
           <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-[var(--color-worksheet-caption)]">
             <div className="rounded-xl border border-[var(--color-worksheet-track)] bg-[var(--color-surface-raised)] p-3"><strong className="block text-base text-[var(--color-heading)]">{money(fit.totalUsd)}</strong>Allocated</div>
             <div className="rounded-xl border border-[var(--color-worksheet-track)] bg-[var(--color-surface-raised)] p-3"><strong className="block text-base text-[var(--color-heading)]">{money(Math.abs(fit.remainingUsd))}</strong>{fit.remainingUsd >= 0 ? 'Remaining' : 'Over budget'}</div>
@@ -160,6 +174,12 @@ export default function BudgetFitExplorer({
         </fieldset>
       </div>
 
+      {results}
+    </div>;
+  }
+
+  return renderExplorer(
+    <>
       {/* ── The answer ─────────────────────────────────────────────────── */}
       <div className="rounded-xl border border-[var(--color-border-light)] bg-[var(--color-surface)] p-3">
         {fit.belowMinimum ? (
@@ -183,7 +203,7 @@ export default function BudgetFitExplorer({
             </p>
             <p className="mt-2 text-sm text-[var(--color-worksheet-detail)]">
               Materials come to <strong>{money(fit.totalUsd)}</strong>
-              {fit.remainingUsd >= 1 && <> — {money(fit.remainingUsd)} left over</>}.
+              {fit.remainingUsd >= 0.01 && <> — {money(fit.remainingUsd)} left over</>}.
             </p>
 
             {fit.atMaximum && (
@@ -265,6 +285,6 @@ export default function BudgetFitExplorer({
           Save this estimate
         </Button>
       )}
-    </div>
+    </>
   );
 }

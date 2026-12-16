@@ -2,10 +2,11 @@
 
 import Switch from '@/components/ui/Switch';
 
+import { parseBudgetInput } from '@/lib/estimators/budgetInput';
 import { formatUsd, formatQuantity } from '@/lib/format';
 
 import '@/styles/budget-explorer.css';
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AnimatePresence } from 'framer-motion';
 import Button from '@/components/ui/Button';
@@ -74,13 +75,6 @@ interface ComponentCard {
   description: string;
 }
 
-
-const numberInputStyle: CSSProperties = {
-  MozAppearance: 'textfield',
-};
-
-// ─── Helpers ───────────────────────────────────────────────────────────────────
-
 // ─── Props ─────────────────────────────────────────────────────────────────────
 
 interface BoreholeBudgetExplorerProps {
@@ -103,13 +97,12 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
   // 1000, so the field could not be cleared and a value could not be typed
   // downward — pressing backspace on "5000" jumped straight to 1000 again.
   const [budgetInput, setBudgetInput] = useState<string>('5000');
-  const budget = Number(budgetInput.replace(/[^0-9]/g, '')) || 0;
+  const { amount: budget, error: budgetError } = parseBudgetInput(budgetInput, 'whole');
   const setBudget = (amount: number) => setBudgetInput(String(amount));
 
-  // Guidance rather than validation: the estimate still runs, we just say when
-  // the figure looks unlikely to buy a working borehole.
   const budgetNotice = (() => {
-    if (budgetInput.trim() === '' || budget === 0) {
+    if (budgetError) return { tone: 'error', text: budgetError };
+    if (budget === null) {
       return { tone: 'hint' as const, text: 'Enter what you have available and we will show what it covers.' };
     }
     if (budget < 2000) {
@@ -180,7 +173,7 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
   // allocated whether the budget was $15,000 or $2,000 — a maxed-out bar and
   // "$3,495 over" that no amount of typing would change.
   const fit = useMemo(
-    () => fitBoreholeToBudget({ budget, depth, purpose, areaType, councilFee: locMeta.councilFee, location }),
+    () => budget === null ? null : fitBoreholeToBudget({ budget, depth, purpose, areaType, councilFee: locMeta.councilFee, location }),
     [budget, depth, purpose, areaType, locMeta.councilFee, location],
   );
 
@@ -188,12 +181,12 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
     // Once someone has chosen a pump or a casing grade themselves, that choice
     // is theirs to keep. Re-fitting from here would overwrite it every time
     // they nudged the budget.
-    if (userPickedComponents || budget === 0) return;
+    if (userPickedComponents || !fit) return;
     setPumpType(fit.pumpType);
     setCasingGrade(fit.casingGrade);
     setTankSize(fit.tankSize);
     setUseCombo(fit.useCombo);
-  }, [fit, userPickedComponents, budget]);
+  }, [fit, userPickedComponents]);
   /* Open on the borehole a shared link describes. Read after mount, from
      window.location, like the page around it: this component is also
      server-rendered, where there is no URL, and reading it into the initial
@@ -204,8 +197,11 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
      it ran second it overwrote the shared pump, casing and tank with the
      budget's own picks. */
   useEffect(() => {
-    const shared = decodeBoreholeExplorerState(new URLSearchParams(window.location.search));
-    if (shared.budget !== undefined) setBudgetInput(String(shared.budget));
+    const params = new URLSearchParams(window.location.search);
+    const shared = decodeBoreholeExplorerState(params);
+    // The link decoder rounds budgets. Validate the original text like a paste.
+    const rawBudget = params.get('budget');
+    if (rawBudget !== null) setBudgetInput(rawBudget);
     if (shared.depth !== undefined) setDepth(shared.depth);
     if (shared.purpose) setPurpose(shared.purpose);
     if (shared.location) setLocation(shared.location);
@@ -260,8 +256,7 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
   const totalAllocated = Object.entries(costs)
     .filter(([k]) => !['pumpDesc', 'tankDesc', 'casingLabel'].includes(k))
     .reduce((s, [, v]) => s + (typeof v === 'number' ? v : 0), 0);
-  const remaining = budget - totalAllocated;
-  const budgetPct = Math.min(100, Math.round((totalAllocated / budget) * 100));
+  const remaining = budget === null ? 0 : budget - totalAllocated;
 
   const setCardEnabled = useCallback((id: string, checked: boolean) => {
     setEnabledCards((prev) => ({ ...prev, [id]: checked }));
@@ -270,6 +265,10 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
   const toggleExpand = useCallback((id: string) => {
     setExpandedCard((prev) => (prev === id ? null : id));
   }, []);
+
+  if (!fit || budget === null) return renderExplorer(null);
+
+  const budgetPct = Math.min(100, Math.round((totalAllocated / budget) * 100));
 
   // Everything the user chose. Previously only the first six went across, so
   // the BOQ re-picked the pump, the casing grade and the tank for itself and
@@ -464,8 +463,8 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
     },
   ];
 
-  return (
-    <div className="budget-explorer w-full min-w-0 max-w-4xl mx-auto">
+  function renderExplorer(results: React.ReactNode) {
+    return <div className="budget-explorer w-full min-w-0 max-w-4xl mx-auto">
       {/* Back */}
       {onBack && (
         <button onClick={onBack} className="explorer-back mb-6">
@@ -478,21 +477,21 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
 
         <div className="min-w-0">
           <h2 className="text-[0.88rem] tracking-[0.08em] uppercase font-extrabold text-[var(--color-heading)] mb-3">Your budget</h2>
-            <Input
-              id="borehole-budget"
-              type="number"
-              inputMode="numeric"
-              min={0}
-              step={500}
-              value={budgetInput}
-              onChange={(e) => setBudgetInput(e.target.value.replace(/[^0-9]/g, ''))}
-              aria-describedby="borehole-budget-notice"
-              label="AVAILABLE BUDGET (USD)"
-              icon={<span>$</span>}
-              style={numberInputStyle}
-            />
+          <Input
+            id="borehole-budget"
+            type="text"
+            inputMode="decimal"
+            placeholder="0"
+            value={budgetInput}
+            onChange={(event) => setBudgetInput(event.target.value)}
+            aria-invalid={!!budgetError}
+            aria-describedby={budgetNotice ? 'borehole-budget-notice' : undefined}
+            label="AVAILABLE BUDGET (USD)"
+            icon={/\$|USD/i.test(budgetInput) ? undefined : <span>$</span>}
+            style={{ fontSize: 16, minHeight: 44 }}
+          />
 
-          {budget > 0 && (
+          {budget !== null && (
             <div className="explorer-grid grid grid-cols-2 gap-2 my-3 text-xs text-[var(--color-worksheet-detail)] [&>span]:rounded-xl [&>span]:border [&>span]:border-[var(--color-worksheet-track)] [&>span]:bg-[var(--color-surface-raised)] [&>span]:p-3 [&_strong]:block [&_strong]:text-base [&_strong]:text-[var(--color-heading)]">
               <span>
                 <strong>{formatUsd(totalAllocated)}</strong> allocated
@@ -507,7 +506,8 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
           {budgetNotice && (
             <p
               id="borehole-budget-notice"
-              className={`my-3 text-xs ${budgetNotice.tone === 'warn' ? 'text-[var(--color-allowance-label)]' : 'text-[var(--color-worksheet-caption)]'}`}
+              role={budgetError ? 'alert' : undefined}
+              className={`my-3 text-xs ${budgetError ? 'text-[var(--color-validation-text)]' : budgetNotice.tone === 'warn' ? 'text-[var(--color-allowance-label)]' : 'text-[var(--color-worksheet-caption)]'}`}
             >
               {budgetNotice.text}
             </p>
@@ -520,7 +520,8 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
                 type="button"
                 onClick={() => setBudget(amt)}
                 aria-pressed={budget === amt}
-                className={`min-h-10 rounded-full border px-2.5 py-1.5 text-[0.72rem] font-bold text-[var(--color-heading)] ${budget === amt ? 'border-[var(--color-choice-ring)]/65 bg-[var(--color-choice-fill)]/75' : 'border-[var(--color-worksheet-rule-strong)]/40 bg-[var(--color-surface-raised)]'}`}
+                style={{ minHeight: 44 }}
+                className={`rounded-full border px-2.5 py-1.5 text-xs font-bold text-[var(--color-heading)] ${budget === amt ? 'border-[var(--color-choice-ring)]/65 bg-[var(--color-choice-fill)]/75' : 'border-[var(--color-worksheet-rule-strong)]/40 bg-[var(--color-surface-raised)]'}`}
               >
                 {formatUsd(amt)}
               </button>
@@ -593,6 +594,12 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
         </div>
       </div>
 
+      {results}
+    </div>;
+  }
+
+  return renderExplorer(
+    <>
       {/* ── Budget Progress Bar ──────────────────────────────────────────────── */}
       <div className="explorer-card mb-6 border border-[var(--color-worksheet-track)] p-3">
         <div className="flex justify-between text-sm mb-2">
@@ -883,7 +890,6 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
           Generate BOQ
         </Button>
       </div>
-
-    </div>
+    </>
   );
 }

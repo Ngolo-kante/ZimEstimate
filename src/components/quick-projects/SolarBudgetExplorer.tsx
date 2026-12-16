@@ -2,11 +2,12 @@
 
 import Switch from '@/components/ui/Switch';
 
+import { parseBudgetInput } from '@/lib/estimators/budgetInput';
 import { formatUsd, formatQuantity } from '@/lib/format';
 
 // v2 — combo packages + kVA guide
 import '@/styles/budget-explorer.css';
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AnimatePresence } from 'framer-motion';
 import Button from '@/components/ui/Button';
@@ -249,14 +250,13 @@ interface SolarBudgetExplorerProps {
 
 export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar Setup', isContractor = false, onSave }: SolarBudgetExplorerProps) {
   const router = useRouter();
-  // Budget — starts at 0 so user enters their amount
   const [budgetInput, setBudgetInput] = useState<string>('');
-  const budget = Number(budgetInput.replace(/[^0-9]/g, '')) || 0;
+  const { amount: budget, error: budgetError } = parseBudgetInput(budgetInput, 'whole');
   const setBudget = (amount: number) => setBudgetInput(String(amount));
 
-  // Guidance, not validation — the explorer still runs and shows the shortfall.
   const budgetNotice = (() => {
-    if (budgetInput.trim() === '' || budget === 0) {
+    if (budgetError) return { tone: 'error', text: budgetError };
+    if (budget === null) {
       return { tone: 'hint' as const, text: 'Enter what you have available and we will show what it buys.' };
     }
     if (budget < 400) {
@@ -318,8 +318,11 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
      this component is server-rendered too, where there is no URL to read, and
      a different first render on each side would be a hydration mismatch. */
   useEffect(() => {
-    const shared = decodeSolarExplorerState(new URLSearchParams(window.location.search));
-    if (shared.budget !== undefined) setBudgetInput(String(shared.budget));
+    const params = new URLSearchParams(window.location.search);
+    const shared = decodeSolarExplorerState(params);
+    // The link decoder rounds budgets. Validate the original text like a paste.
+    const rawBudget = params.get('budget');
+    if (rawBudget !== null) setBudgetInput(rawBudget);
     // setObjective, not setObjectiveAndBrands: the link's own brands must win
     // over the defaults a priority would otherwise pick.
     if (shared.objective) setObjective(shared.objective);
@@ -349,8 +352,9 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
 
   // Compute allocation
   const allocation = useMemo(
-    () =>
-      allocateBudget({
+    () => {
+      if (budget === null) return null;
+      return allocateBudget({
         totalBudget: budget,
         panelBrand: pBrand,
         inverterBrand: iBrand,
@@ -361,51 +365,36 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
         laborPct,
         redistribute,
         wiringKit,
-      }),
+      });
+    },
     [budget, pBrand, iBrand, bBrand, enabledCards, objective, installCustom, laborPct, redistribute, wiringKit],
   );
 
-  const totalAllocated =
+  const totalAllocated = allocation ? (
     allocation.panels.cost +
     allocation.inverter.cost +
     allocation.battery.cost +
     allocation.protection.cost +
     allocation.installation.cost +
-    allocation.transport.cost;
+    allocation.transport.cost
+  ) : 0;
 
-  const remaining = budget - totalAllocated;
+  const remaining = budget === null ? 0 : budget - totalAllocated;
   /* Every dollar figure on this page is rounded before it is shown. The
      allocator divides by ratio, so it produces values like $511.1 and $988.1,
      and a tenth of a cent of false precision next to whole-dollar supplier
      prices makes the whole estimate look machine-generated. */
   const usd = (value: number) => `${formatUsd(value, { wholeDollars: true })}`;
 
-  // Freed budget suggestions — shown when significant unallocated budget exists
-  const hasFreedBudget = budget > 0 && remaining > 120;
-  const freedSuggestions: string[] = [];
-  if (hasFreedBudget) {
-    if (!enabledCards.transport && remaining >= TRANSPORT_COST) freedSuggestions.push('Enable transport delivery');
-    if (enabledCards.battery && allocation.battery.units < 2) freedSuggestions.push('Add another battery unit');
-    if (enabledCards.panels && allocation.panels.count > 0) freedSuggestions.push('Add more solar panels');
-  }
-
   // Matching pre-built packages — within 10% over budget, sorted by kVA then price
   const matchingPackages = useMemo(() => {
-    if (budget === 0) return [];
+    if (budget === null) return [];
     return SOLAR_PACKAGES
       .filter((pkg) => pkg.price <= budget * 1.1)
       .sort((a, b) => a.kva !== b.kva ? a.kva - b.kva : a.price - b.price);
   }, [budget]);
 
   const packageGroups = useMemo(() => groupPackagesByKva(matchingPackages), [matchingPackages]);
-
-  const systemKw = formatQuantity((allocation.panels.count * pBrand.watt) / 1000);
-  const storageKwh = formatQuantity(allocation.battery.units * allocation.battery.brand.unitKwh);
-  const backupWithFridge = backupHours(
-    allocation.battery.units * allocation.battery.brand.unitKwh,
-    BACKUP_LOADS[1],
-  );
-  const zeraTier = getRequiredZeraTier(allocation.panels.count * pBrand.watt);
 
   const setCardEnabled = useCallback((id: string, checked: boolean) => {
     setEnabledCards((prev) => ({ ...prev, [id]: checked }));
@@ -450,6 +439,27 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
       }
     }
   }, [budget, comboLoaded]);
+
+  if (!allocation || budget === null) {
+    return renderExplorer(null);
+  }
+
+  // Freed budget suggestions — shown when significant unallocated budget exists
+  const hasFreedBudget = remaining > 120;
+  const freedSuggestions: string[] = [];
+  if (hasFreedBudget) {
+    if (!enabledCards.transport && remaining >= TRANSPORT_COST) freedSuggestions.push('Enable transport delivery');
+    if (enabledCards.battery && allocation.battery.units < 2) freedSuggestions.push('Add another battery unit');
+    if (enabledCards.panels && allocation.panels.count > 0) freedSuggestions.push('Add more solar panels');
+  }
+
+  const systemKw = formatQuantity((allocation.panels.count * pBrand.watt) / 1000);
+  const storageKwh = formatQuantity(allocation.battery.units * allocation.battery.brand.unitKwh);
+  const backupWithFridge = backupHours(
+    allocation.battery.units * allocation.battery.brand.unitKwh,
+    BACKUP_LOADS[1],
+  );
+  const zeraTier = getRequiredZeraTier(allocation.panels.count * pBrand.watt);
 
   // The answers a budget-mode solar estimate carries. Shared by the BOQ build
   // and by save, which previously described the same estimate in two places.
@@ -758,12 +768,8 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
   };
   const BAND_ORDER = ['system', 'required', 'optional'] as const;
 
-  /* Colours for the allocation bar, keyed by card so the bar and the rows
-     below it can never fall out of step. */
-
-
-  return (
-    <div className="budget-explorer w-full min-w-0 max-w-4xl mx-auto">
+  function renderExplorer(results: React.ReactNode) {
+    return <div className="budget-explorer w-full min-w-0 max-w-4xl mx-auto">
       {/* Back button */}
       {onBack && (
         <button
@@ -779,23 +785,21 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
 
         <div className="min-w-0">
           <h2 className="text-[0.88rem] tracking-[0.08em] uppercase font-extrabold text-[var(--color-heading)] mb-3">Your budget</h2>
-            <Input
-              id="solar-budget"
-              type="number"
-              inputMode="numeric"
-              min={0}
-              step={100}
-              placeholder="0"
-              value={budgetInput}
-              onChange={(e) => setBudgetInput(e.target.value.replace(/[^0-9]/g, ''))}
-              aria-describedby="solar-budget-notice"
-              label="AVAILABLE BUDGET (USD)"
-              icon={<span>$</span>}
-              style={{ MozAppearance: 'textfield' } as CSSProperties}
-            />
+          <Input
+            id="solar-budget"
+            type="text"
+            inputMode="decimal"
+            placeholder="0"
+            value={budgetInput}
+            onChange={(event) => setBudgetInput(event.target.value)}
+            aria-invalid={!!budgetError}
+            aria-describedby={budgetNotice ? 'solar-budget-notice' : undefined}
+            label="AVAILABLE BUDGET (USD)"
+            icon={/\$|USD/i.test(budgetInput) ? undefined : <span>$</span>}
+            style={{ fontSize: 16, minHeight: 44 }}
+          />
 
-
-          {budget > 0 && (
+          {budget !== null && (
             <div className="explorer-grid grid grid-cols-2 gap-2 my-3 text-xs text-[var(--color-worksheet-detail)] [&>span]:rounded-xl [&>span]:border [&>span]:border-[var(--color-worksheet-track)] [&>span]:bg-[var(--color-surface-raised)] [&>span]:p-3 [&_strong]:block [&_strong]:text-base [&_strong]:text-[var(--color-heading)]">
               <span>
                 <strong>{usd(totalAllocated)}</strong> allocated
@@ -810,7 +814,8 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
           {budgetNotice && (
             <p
               id="solar-budget-notice"
-              className={`my-3 text-xs ${budgetNotice.tone === 'warn' ? 'text-[var(--color-allowance-label)]' : 'text-[var(--color-worksheet-caption)]'}`}
+              role={budgetError ? 'alert' : undefined}
+              className={`my-3 text-xs ${budgetError ? 'text-[var(--color-validation-text)]' : budgetNotice.tone === 'warn' ? 'text-[var(--color-allowance-label)]' : 'text-[var(--color-worksheet-caption)]'}`}
             >
               {budgetNotice.text}
             </p>
@@ -823,7 +828,8 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                 type="button"
                 onClick={() => setBudget(amt)}
                 aria-pressed={budget === amt}
-                className={`min-h-10 rounded-full border px-2.5 py-1.5 text-[0.72rem] font-bold text-[var(--color-heading)] ${budget === amt ? 'border-[var(--color-choice-ring)]/65 bg-[var(--color-choice-fill)]/75' : 'border-[var(--color-worksheet-rule-strong)]/40 bg-[var(--color-surface-raised)]'}`}
+                style={{ minHeight: 44 }}
+                className={`rounded-full border px-2.5 py-1.5 text-xs font-bold text-[var(--color-heading)] ${budget === amt ? 'border-[var(--color-choice-ring)]/65 bg-[var(--color-choice-fill)]/75' : 'border-[var(--color-worksheet-rule-strong)]/40 bg-[var(--color-surface-raised)]'}`}
               >
                 {formatUsd(amt)}
               </button>
@@ -876,8 +882,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
         )}
       </AnimatePresence>
 
-      {/* Empty state — no budget entered yet */}
-      {budget === 0 && (
+      {results ?? (
         <div>
           <div className="explorer-card text-center py-10 mb-6 rounded-2xl border border-dashed border-[var(--color-border)] bg-[var(--color-worksheet-row)]/50">
             <Lightning size={36} weight="duotone" className="text-[var(--color-border-dark)] mx-auto mb-3" />
@@ -886,9 +891,11 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
           <KvaGuide defaultOpen={true} />
         </div>
       )}
+    </div>;
+  }
 
-      {budget > 0 && (
-        <>
+  return renderExplorer(
+    <>
           {/* The plain allocated/remaining progress bar that used to sit here is
               gone: the readout under the budget input already says how much is
               left, and the stacked bar further down says the more useful thing
@@ -1553,9 +1560,6 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
               Generate BOQ
             </Button>
           </div>
-        </>
-      )}
-
-    </div>
+    </>
   );
 }

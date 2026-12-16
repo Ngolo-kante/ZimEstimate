@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { CaretRight, CheckCircle } from '@phosphor-icons/react';
+import { parseBudgetInput } from '@/lib/estimators/budgetInput';
 import { displayCoverage, estimateStageReach } from '@/lib/estimators/stageBudgetEstimator';
 import { captureProductEvent, getBudgetBand } from '@/lib/productAnalytics';
 
@@ -51,7 +52,7 @@ const PLAN_LOCATION = 'urban';
    motion is reduced. $15,000 lands mid-build — enough stages funded to show
    the thing working, not so many that there is nothing left to discover by
    typing. */
-const DEFAULT_BUDGET = '15000';
+const DEFAULT_BUDGET = 15000;
 const INTRO_MS = 1800;
 
 /** How much of piece `index` (of `count`) is built when a stage is `pct`% funded: 0–1. */
@@ -171,24 +172,24 @@ export default function HeroBudgetWidget() {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduced) {
       // Straight to the default, no count-up.
-      const show = window.setTimeout(() => { if (!tookOver.current) setBudgetInput(DEFAULT_BUDGET); }, 0);
+      const show = window.setTimeout(() => { if (!tookOver.current) setBudgetInput(DEFAULT_BUDGET.toLocaleString('en-US')); }, 0);
       return () => window.clearTimeout(show);
     }
-    const target = Number(DEFAULT_BUDGET);
     let start: number | null = null;
     const step = (now: number) => {
       if (tookOver.current) return;
       if (start === null) start = now;
       const t = Math.min(1, (now - start) / INTRO_MS);
       const eased = 1 - Math.pow(1 - t, 3);
-      setBudgetInput(String(Math.round((target * eased) / 250) * 250));
+      const amount = Math.round((DEFAULT_BUDGET * eased) / 250) * 250;
+      setBudgetInput(amount ? amount.toLocaleString('en-US') : '');
       if (t < 1) frame.current = requestAnimationFrame(step);
     };
     // A beat after the card has slid in.
     const timer = window.setTimeout(() => { frame.current = requestAnimationFrame(step); }, 650);
     // A tab in the background never runs frames; land on the default anyway.
     const fallback = window.setTimeout(() => {
-      if (!tookOver.current && document.visibilityState === 'hidden') setBudgetInput(DEFAULT_BUDGET);
+      if (!tookOver.current && document.visibilityState === 'hidden') setBudgetInput(DEFAULT_BUDGET.toLocaleString('en-US'));
     }, 650 + INTRO_MS + 200);
     return () => {
       window.clearTimeout(timer);
@@ -202,8 +203,8 @@ export default function HeroBudgetWidget() {
     if (frame.current !== null) cancelAnimationFrame(frame.current);
   };
 
-  const parsedBudget = Number(budgetInput.replace(/[^0-9]/g, ''));
-  const hasValidBudget = Number.isFinite(parsedBudget) && parsedBudget > 0;
+  const { amount: parsedBudget, error: budgetError } = parseBudgetInput(budgetInput);
+  const hasValidBudget = parsedBudget !== null;
 
   // Synchronous and cheap (~ms), so it can track every keystroke. Inputs match
   // the Budget Studio's defaults so hero and Studio agree.
@@ -242,13 +243,8 @@ export default function HeroBudgetWidget() {
 
   const handleInput = (raw: string) => {
     takeOver();
-    const digits = raw.replace(/[^0-9]/g, '').slice(0, 9);
-    setBudgetInput(digits);
+    setBudgetInput(raw);
   };
-
-  const displayValue = budgetInput
-    ? Number(budgetInput).toLocaleString('en-US')
-    : '';
 
   return (
     <div className="hero-preview relative w-full overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]">
@@ -302,11 +298,13 @@ export default function HeroBudgetWidget() {
           <label className="block">
             <span className="sr-only">Your budget in US dollars</span>
             <div className="flex items-center gap-1.5 bg-[var(--color-field-solid)] border border-[var(--color-border)] rounded-lg px-4 py-2.5 focus-within:border-[var(--color-accent)] focus-within:ring-4 focus-within:ring-[var(--color-field-focus-wash)] transition-[border-color,box-shadow] duration-150 motion-reduce:transition-none">
-              <span className="text-xl md:text-2xl font-extrabold text-[var(--color-text-secondary)]">$</span>
+              <span aria-hidden="true" className="text-xl md:text-2xl font-extrabold text-[var(--color-text-secondary)]">{!/\$|USD/i.test(budgetInput) && '$'}</span>
               <input
                 type="text"
-                inputMode="numeric"
-                value={displayValue}
+                inputMode="decimal"
+                value={budgetInput}
+                aria-invalid={!!budgetError}
+                aria-describedby={budgetError ? 'home-budget-error' : undefined}
                 onChange={(e) => handleInput(e.target.value)}
                 onFocus={takeOver}
                 onBlur={() => {
@@ -319,18 +317,23 @@ export default function HeroBudgetWidget() {
                   });
                 }}
                 placeholder="Enter amount"
-                className="w-full bg-transparent text-xl md:text-2xl font-extrabold text-[var(--color-text)] outline-none tabular-nums"
+                className="min-w-0 w-full bg-transparent text-xl md:text-2xl font-extrabold text-[var(--color-text)] outline-none tabular-nums"
               />
-              <span className="text-xs font-bold uppercase tracking-normal text-[var(--color-text-secondary)] flex-shrink-0">USD</span>
+              <span className="text-xs font-bold uppercase tracking-normal text-[var(--color-text-secondary)] flex-shrink-0">{!/USD/i.test(budgetInput) && 'USD'}</span>
             </div>
           </label>
+          {budgetError && (
+            <p id="home-budget-error" role="alert" className="text-xs text-[var(--color-validation-text)]">
+              {budgetError}
+            </p>
+          )}
           <div role="group" aria-label="Example budgets" className="grid grid-cols-3 gap-2">
             {[10000, 25000, 40000].map((amount) => (
               <button
                 key={amount}
                 type="button"
                 aria-pressed={parsedBudget === amount}
-                onClick={() => handleInput(String(amount))}
+                onClick={() => handleInput(amount.toLocaleString('en-US'))}
                 className="min-h-11 rounded-lg border border-[var(--color-border)] bg-[var(--color-field-solid)] text-sm font-semibold tabular-nums text-[var(--color-text)] transition-colors duration-150 motion-reduce:transition-none hover:border-[var(--color-accent)] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] aria-pressed:border-[var(--color-accent)] aria-pressed:bg-[var(--color-info-bg)] aria-pressed:text-[var(--color-link-strong)]"
               >${amount.toLocaleString('en-US')}</button>
             ))}
