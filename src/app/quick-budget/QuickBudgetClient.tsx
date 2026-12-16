@@ -20,10 +20,7 @@ import { createQuickBOQ } from '@/lib/services/quickBoq';
 import FindContractorCTA from '@/components/contractors/FindContractorCTA';
 import StageReachList from '@/components/quick-budget/StageReachList';
 import type { BOQItem, LaborConfig } from '@/lib/quick-projects/engine/types';
-import SolarBudgetExplorer from '@/components/quick-projects/SolarBudgetExplorer';
-import BudgetFitExplorer from '@/components/quick-projects/BudgetFitExplorer';
-import { fencingBudgetFit, pavingBudgetFit } from '@/lib/quick-projects/budgetFitConfigs';
-import BoreholeBudgetExplorer from '@/components/quick-projects/BoreholeBudgetExplorer';
+import dynamic from 'next/dynamic';
 import { loadPdfExport, PDF_LOAD_ERROR } from '@/lib/loadPdfExport';
 import CostDonut, { COST_COLORS } from '@/components/ui/CostDonut';
 import RoofProfileIcon from '@/components/ui/RoofProfileIcon';
@@ -72,6 +69,16 @@ const locationOptions = [
     icon: MapPin,
   },
 ] as const;
+
+/* The other tabs load when opened. Most visits come from house-budget ads, and
+   solar and borehole bring their own catalogues and BOQ editor. The placeholder
+   keeps the panel's height so the page does not jump when the tab arrives. */
+const explorerLoading = () => (
+  <p className="explorer-loading" role="status">Loading this budget…</p>
+);
+const SolarBudgetExplorer = dynamic(() => import('@/components/quick-projects/SolarBudgetExplorer'), { loading: explorerLoading });
+const BoreholeBudgetExplorer = dynamic(() => import('@/components/quick-projects/BoreholeBudgetExplorer'), { loading: explorerLoading });
+const BudgetFitTab = dynamic(() => import('@/components/quick-projects/BudgetFitTab'), { loading: explorerLoading });
 
 const profileOptions = [
   {
@@ -646,11 +653,11 @@ export default function QuickBudgetPage() {
                 onSave={(items, answers, labor, markupPct) => saveQuickBudget('borehole', items, answers, labor, markupPct)}
               />
             ) : (
-              <BudgetFitExplorer
+              <BudgetFitTab
                 // Fencing and paving share this component; without a key the
                 // fence type carries over to paving, which has no such type.
                 key={budgetMode}
-                config={budgetMode === 'fencing' ? fencingBudgetFit : pavingBudgetFit}
+                mode={budgetMode}
                 initialBudget={budgetInput}
                 initialVariant={fitVariant}
                 onSave={(items, answers, labor, inputs) => saveQuickBudget(budgetMode, items, answers, labor, 0, inputs)}
@@ -1095,6 +1102,15 @@ export default function QuickBudgetPage() {
         .assumptions > summary span { display: block; margin-top: 4px; font-size: 14px; font-weight: 400; }
         .roof-choice { position: relative; }
         .selected-check { position: absolute; top: 4px; right: 4px; }
+
+        /* Rendered outside this component, so it needs :global to be styled. */
+        .explorer-panel :global(.explorer-loading) {
+          min-height: 60vh;
+          margin: 0;
+          padding: 24px 16px;
+          color: var(--color-text-secondary);
+          font-size: 0.875rem;
+        }
 
         .explorer-panel {
           position: relative;
