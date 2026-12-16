@@ -1,6 +1,13 @@
 import type { Metadata } from 'next';
 import QuickBudgetClient from './QuickBudgetClient';
 import { summariseSharedEstimate } from '@/lib/og/sharedEstimate';
+import { publicPageMetadata } from '@/lib/seo/publicPageMetadata';
+
+const PAGE = publicPageMetadata({
+  path: '/quick-budget',
+  title: 'How far will my budget go in Zimbabwe? | ZimEstimate',
+  description: 'Type your budget and see which stages of a house it covers in Zimbabwe, or what solar system, borehole, fence or paving it buys. Materials and labour included.',
+});
 
 /**
  * The Budget Estimator, with a link preview that describes the estimate.
@@ -28,7 +35,7 @@ function toSearchParams(raw: Record<string, string | string[] | undefined>): URL
 export async function generateMetadata({ searchParams }: Props): Promise<Metadata> {
   const params = toSearchParams(await searchParams);
   const summary = summariseSharedEstimate(params);
-  if (!summary) return {};
+  if (!summary) return PAGE;
 
   const query = params.toString();
   const image = `/api/og/estimate?${query}`;
@@ -37,6 +44,8 @@ export async function generateMetadata({ searchParams }: Props): Promise<Metadat
   return {
     title,
     description: summary.description,
+    // The estimate's own card for the link, but one clean page for search.
+    alternates: { canonical: '/quick-budget' },
     // A page's openGraph replaces the root layout's rather than merging with
     // it, so the site-wide fields are restated here or they would be lost.
     openGraph: {

@@ -73,7 +73,7 @@ const geistMono = localFont({
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: "ZimEstimate - Construction Cost Estimation",
-  description: "Build smarter estimates for your Zimbabwe construction projects with AI-powered tools, real-time pricing, and professional BOQ generation.",
+  description: "Price a house, solar system, borehole or boundary wall in Zimbabwe. Materials and labour from Zimbabwean supplier prices, a full bill of quantities, and a check of how far your budget goes.",
   keywords: ["construction", "estimation", "BOQ", "Zimbabwe", "building costs", "materials"],
   authors: [{ name: "ZimEstimate" }],
   manifest: "/manifest.json",
@@ -106,7 +106,7 @@ export const metadata: Metadata = {
   twitter: {
     card: "summary_large_image",
     title: "ZimEstimate - Construction Cost Estimation",
-    description: "Build smarter estimates for your Zimbabwe construction projects with real-time pricing and BOQ tools.",
+    description: "Price your build in Zimbabwe: materials, labour and a full bill of quantities.",
     images: ["/screenshots/home.png"],
   },
 };

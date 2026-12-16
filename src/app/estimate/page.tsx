@@ -23,11 +23,13 @@ import {
 import type { Icon } from '@phosphor-icons/react';
 import MainLayout from '@/components/layout/MainLayout';
 import styles from './estimate.module.css';
+import { publicPageMetadata } from '@/lib/seo/publicPageMetadata';
 
-export const metadata: Metadata = {
-  title: 'Start an estimate | ZimEstimate',
-  description: 'Choose an estimate for a house build, solar system, borehole, water tank, septic tank, fencing or paving.',
-};
+export const metadata: Metadata = publicPageMetadata({
+  path: '/estimate',
+  title: 'Start a building estimate in Zimbabwe | ZimEstimate',
+  description: 'Choose what to price in Zimbabwe: a house build, solar system, borehole, water tank, septic tank, fencing or paving. Free, no account needed to start.',
+});
 
 /**
  * Every way into the site, grouped by what the visitor is trying to do.

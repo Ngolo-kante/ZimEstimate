@@ -20,6 +20,13 @@ import SignedInEntryRedirect from '@/components/home/SignedInEntryRedirect';
 import FeatureShowcase from '@/components/home/FeatureShowcase';
 import SectionLabel from '@/components/home/SectionLabel';
 import styles from './home.module.css';
+import { publicPageMetadata } from '@/lib/seo/publicPageMetadata';
+
+export const metadata = publicPageMetadata({
+  path: '/home',
+  title: 'ZimEstimate | Building cost estimates for Zimbabwe',
+  description: 'Know the cost before you lay a brick. Every material and stage of your build listed and priced for Zimbabwe, and how far your budget goes.',
+});
 
 /* The six stages every estimate is priced in, in building order: the same
    six the budget check beside them fills in. */
