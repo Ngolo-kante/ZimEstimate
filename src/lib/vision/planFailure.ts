@@ -8,6 +8,8 @@
 // browser's own; the code decides which buttons the person sees
 // (PlanRecovery.tsx), and is what analytics records.
 
+export const PLAN_TOO_LARGE_MESSAGE = 'That plan is too large to upload. Try a smaller image or PDF, or the manual builder.';
+
 export type PlanFailureCode =
   /** Every AI reader was busy or rate-limited. Usually passes within a minute. */
   | 'busy'
@@ -15,7 +17,7 @@ export type PlanFailureCode =
   | 'timeout'
   /** Another sheet of the drawing set: septic tank, columns, elevations. */
   | 'not_floor_plan'
-  /** Too big to upload. */
+  /** The prepared request is too big to send, or the server refused its size. */
   | 'too_large'
   /** Read, but no rooms could be made out. */
   | 'unreadable'

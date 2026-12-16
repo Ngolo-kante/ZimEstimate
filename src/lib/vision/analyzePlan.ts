@@ -1,6 +1,6 @@
 import type { VisionAnalysisResult } from './types';
 import { wordsFromTextItems, type PdfWords } from './pdfWords';
-import { PlanReadFailure, cleanPartial, failureCodeFor, isWrongSheet } from './planFailure';
+import { PLAN_TOO_LARGE_MESSAGE, PlanReadFailure, cleanPartial, failureCodeFor, isWrongSheet } from './planFailure';
 import { pickFloorPlanPage } from './planFacts';
 
 /* The server's readers have 52 s, then may fall back to the printed labels;
@@ -36,7 +36,7 @@ export function shouldResizePhoto(type: string, bytes: number, width: number, he
 }
 
 export function planResponseError(status: number, error?: unknown): string {
-  if (status === 413) return 'That plan is too large to upload. Try a smaller image or PDF, or the manual builder.';
+  if (status === 413) return PLAN_TOO_LARGE_MESSAGE;
   if (status === 504 || status === 408) return PLAN_TIMEOUT_MESSAGE;
   if (status === 503 && !error) return 'The plan reader is busy. Please try again shortly, or use the manual builder.';
   if (typeof error === 'string' && error.trim()) return error;
@@ -79,11 +79,29 @@ async function preparePhoto(file: File, signal: AbortSignal): Promise<File> {
    readers at most 2,000 px. */
 const PAGE_LONG_SIDE_PX = 2_400;
 
-/* Vercel refuses a request body over 4.5 MB. The PDF, its page image and its
-   words travel together, so the image gets what the PDF leaves, with room
-   to spare; a large PDF gets a smaller, plainer image rather than a failed
-   upload. */
+// Leave headroom below the host's 4.5 MB request limit.
 const UPLOAD_LIMIT_BYTES = 4_200_000;
+
+// Use the longest multipart boundary so we can budget the body without
+// serializing a second copy of the file on the phone.
+const BOUNDARY_BYTES = 70;
+
+function partBytes(name: string, value: FormDataEntryValue): number {
+  // Fixed ASCII field names. Include the boundary's "--" and CRLF, the
+  // header separator and the trailing CRLF after the part's contents.
+  const framing = BOUNDARY_BYTES + 4 + `Content-Disposition: form-data; name="${name}"`.length + 4 + 2;
+  if (typeof value === 'string') return framing + new Blob([value.replace(/\r\n?|\n/g, '\r\n')]).size;
+  const filename = value.name.replace(/["\r\n]/g, encodeURIComponent);
+  const headers = `; filename="${filename}"\r\nContent-Type: ${value.type || 'application/octet-stream'}`;
+  return framing + new Blob([headers]).size + value.size;
+}
+
+function remainingBytes(form: FormData): number {
+  let remaining = UPLOAD_LIMIT_BYTES - (BOUNDARY_BYTES + 6); // --boundary-- followed by CRLF.
+  for (const [name, value] of form) remaining -= partBytes(name, value);
+  if (remaining < 0) throw new PlanReadFailure(PLAN_TOO_LARGE_MESSAGE, 'too_large');
+  return remaining;
+}
 
 async function pageImageWithin(canvas: HTMLCanvasElement, budget: number): Promise<Blob | null> {
   const encode = (source: HTMLCanvasElement, quality: number) =>
@@ -106,27 +124,12 @@ async function pageImageWithin(canvas: HTMLCanvasElement, budget: number): Promi
    first few, and reading every page's text costs time on a phone. */
 const PAGES_SEARCHED = 30;
 
-type PreparedPage = {
-  image: Blob | null;
-  words: PdfWords | null;
-  text: string;
-  /** The page read, counted from 1, and how many the PDF has. */
-  page: number;
-  pages: number;
-  /** That page alone, as a PDF, to upload in place of the whole drawing set; null to send the file as it is. */
-  single: File | null;
-};
-
-/**
- * One page of a PDF: the one asked for, else the one that looks most like a
- * floor plan (planFacts.ts), else the first. It comes as a JPEG for the
- * readers that take images only (the backup AI readers and the label reader)
- * and for the editor, the words printed on it, for checking the scan's sizes
- * (pdfWords.ts), and, from a PDF of several pages, a PDF of that page alone,
- * so every reader reads the same page. Any of these is null if it cannot be
- * had — the PDF is still read by the main reader.
- */
-async function readPlanPage(file: File, signal: AbortSignal, wanted?: number): Promise<PreparedPage> {
+// Prepare the chosen sheet and its printed measurements together. Only the
+// optional JPEG for the editor and image readers may shrink or be omitted.
+async function readPlanPage(
+  file: File, signal: AbortSignal, form: FormData, wanted: number | undefined,
+  onPage: (read: { page: number; pages: number }) => void,
+): Promise<Blob | null> {
   const pdfjs = await import('pdfjs-dist');
   const data = new Uint8Array(await file.arrayBuffer());
   signal.throwIfAborted();
@@ -149,8 +152,11 @@ async function readPlanPage(file: File, signal: AbortSignal, wanted?: number): P
     const pdf = await loadingTask.promise;
     signal.throwIfAborted();
     const pages = pdf.numPages;
-    let pageNumber = wanted && wanted >= 1 && wanted <= pages ? Math.round(wanted) : 1;
-    if (!wanted && pages > 1) {
+    if (wanted !== undefined && (!Number.isInteger(wanted) || wanted < 1 || wanted > pages)) {
+      throw new PlanReadFailure('Choose a page in this PDF.', 'unreadable');
+    }
+    let pageNumber = wanted ?? 1;
+    if (wanted === undefined && pages > 1) {
       const texts: string[] = [];
       for (let index = 1; index <= Math.min(pages, PAGES_SEARCHED); index += 1) {
         const content = await (await pdf.getPage(index)).getTextContent().catch(() => null);
@@ -159,13 +165,16 @@ async function readPlanPage(file: File, signal: AbortSignal, wanted?: number): P
       }
       pageNumber = pickFloorPlanPage(texts);
     }
-    let single: File | null = null;
+    onPage({ page: pageNumber, pages });
+    let upload = file;
     if (pages > 1) {
-      // extractPages answers null for a PDF it cannot rewrite: send the whole file then.
-      const bytes = await pdf.extractPages([{ document: null, includePages: [pageNumber - 1] }]).catch(() => null);
-      if (bytes?.length) single = new File([bytes as Uint8Array<ArrayBuffer>], `${file.name.replace(/\.pdf$/i, '') || 'plan'}-page-${pageNumber}.pdf`, { type: 'application/pdf' });
+      const bytes = await pdf.extractPages([{ document: null, includePages: [pageNumber - 1] }]);
       signal.throwIfAborted();
+      if (!bytes?.length) throw new Error('Could not extract the floor plan page.');
+      upload = new File([bytes as Uint8Array<ArrayBuffer>], `${file.name.replace(/\.pdf$/i, '') || 'plan'}-page-${pageNumber}.pdf`, { type: 'application/pdf' });
     }
+    form.append('file', upload);
+    remainingBytes(form);
     const page = await pdf.getPage(pageNumber);
     signal.throwIfAborted();
     const base = page.getViewport({ scale: 1 });
@@ -186,19 +195,25 @@ async function readPlanPage(file: File, signal: AbortSignal, wanted?: number): P
       // A scanned PDF has no text; the label reader reads the image instead.
     }
     signal.throwIfAborted();
+    if (words?.words.length || words?.dimensions?.length) form.append('pdfText', JSON.stringify(words));
+    if (plainText) form.append('pdfPlainText', plainText);
+    const imageName = `page-${pageNumber}.jpg`;
+    const budget = remainingBytes(form) - partBytes('readingCopy', new File([], imageName, { type: 'image/jpeg' }));
+    if (budget <= 0) return null;
     const viewport = page.getViewport({ scale: Math.min(4, PAGE_LONG_SIDE_PX / Math.max(base.width, base.height)) });
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(viewport.width);
     canvas.height = Math.round(viewport.height);
     const context = canvas.getContext('2d');
-    if (!context) return { image: null, words, text: plainText, page: pageNumber, pages, single };
+    if (!context) return null;
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, canvas.width, canvas.height);
     await page.render({ canvas, canvasContext: context, viewport }).promise;
     signal.throwIfAborted();
-    const wordsBytes = words ? JSON.stringify(words).length : 0;
-    const image = await pageImageWithin(canvas, UPLOAD_LIMIT_BYTES - (single ?? file).size - wordsBytes);
-    return { image, words, text: plainText, page: pageNumber, pages, single };
+    const image = await pageImageWithin(canvas, budget);
+    signal.throwIfAborted();
+    if (image) form.append('readingCopy', image, imageName);
+    return image;
   } finally {
     signal.removeEventListener('abort', cleanup);
     cleanup();
@@ -244,29 +259,37 @@ export async function analyzePlanFile(
     signal?.throwIfAborted();
     onPhase?.('preparing');
     const formData = new FormData();
-    let upload = file;
+    if (fresh) formData.append('fresh', '1');
     try {
       if (file.type === 'application/pdf') {
-        const { image, words, text, page, pages, single } = await withTimeLimit(readPlanPage(file, preparation.signal, wantedPage), PDF_PREPARE_TIMEOUT_MS, signal);
-        onPdfPage?.({ page, pages });
-        if (single) upload = single;
-        if (image) {
-          formData.append('readingCopy', image, `page-${page}.jpg`);
-          onPreviewImage?.(image);
-        }
-        if (words?.words.length) formData.append('pdfText', JSON.stringify(words));
-        if (text) formData.append('pdfPlainText', text);
+        const image = await withTimeLimit(readPlanPage(file, preparation.signal, formData, wantedPage, read => onPdfPage?.(read)), PDF_PREPARE_TIMEOUT_MS, signal);
+        if (image) onPreviewImage?.(image);
       } else if (file.type.startsWith('image/')) {
-        upload = await withTimeLimit(preparePhoto(file, preparation.signal), PDF_PREPARE_TIMEOUT_MS, signal);
+        formData.append('file', await withTimeLimit(preparePhoto(file, preparation.signal), PDF_PREPARE_TIMEOUT_MS, signal));
+      } else {
+        formData.append('file', file);
       }
     } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof PlanReadFailure) throw error;
+      // A failed JPEG leaves the extracted page and its text intact. If the
+      // page could not be cut out, a file that fits is still sent whole: a
+      // reading beats a dead end. Too big a file stops here as too_large.
+      // A page the person chose themselves is never swapped for the whole set.
+      if (!formData.has('file')) {
+        if (wantedPage !== undefined) {
+          if (error instanceof Error && error.name === 'TimeoutError') throw error;
+          throw new PlanReadFailure('We could not separate that page. Export it as a single PDF or image.', 'unreadable');
+        }
+        formData.append('file', file);
+        remainingBytes(formData);
+      }
       console.warn('Plan preview was skipped.', error);
     } finally {
       preparation.abort();
     }
     signal?.throwIfAborted();
-    formData.append('file', upload);
-    if (fresh) formData.append('fresh', '1');
+    remainingBytes(formData);
 
     const send = async () => {
       const request = new AbortController();

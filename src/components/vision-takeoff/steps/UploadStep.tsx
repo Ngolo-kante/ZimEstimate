@@ -19,7 +19,8 @@ interface UploadStepProps {
 }
 
 const ACCEPTED_TYPES = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'application/pdf'];
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+// A drawing set may be much larger than the one page prepared for upload.
+const MAX_SOURCE_BYTES = 10 * 1024 * 1024;
 
 export default function UploadStep({ onFileSelect, error, onDismissError }: UploadStepProps) {
   const [isDragging, setIsDragging] = useState(false);
@@ -29,8 +30,8 @@ export default function UploadStep({ onFileSelect, error, onDismissError }: Uplo
     if (!ACCEPTED_TYPES.includes(file.type)) {
       return 'Please upload a PNG, JPG, WebP, or PDF file';
     }
-    if (file.size > MAX_FILE_SIZE) {
-      return 'File size must be less than 10MB';
+    if (file.size > MAX_SOURCE_BYTES) {
+      return 'Choose a file up to 10 MB. For a large PDF, export just the floor plan page.';
     }
     return null;
   };
@@ -102,8 +103,8 @@ export default function UploadStep({ onFileSelect, error, onDismissError }: Uplo
           />
 
           <label htmlFor="file-input" className="drop-label">
-            <div className="upload-icon">
-              <CloudArrowUp size={48} weight="light" />
+            <div className="upload-icon icon-tile">
+              <CloudArrowUp size={48} weight="duotone" aria-hidden="true" />
             </div>
 
             {/* Phones cannot drag a file in: they are asked to choose or photograph one. */}
@@ -117,8 +118,8 @@ export default function UploadStep({ onFileSelect, error, onDismissError }: Uplo
             <span className="browse-btn"><span className="for-pointer">Browse files</span><span className="for-touch">Choose a file</span></span>
 
             <span className="file-types">
-              <ImageIcon size={16} weight="light" aria-hidden="true" />
-              PDF, PNG, JPG or WebP, up to 10 MB
+              <span className="type-icon icon-tile"><ImageIcon size={16} weight="duotone" aria-hidden="true" /></span>
+              PDF, PNG, JPG or WebP up to 10 MB
             </span>
           </label>
         </div>
@@ -138,7 +139,7 @@ export default function UploadStep({ onFileSelect, error, onDismissError }: Uplo
         <h2>For a good reading</h2>
         <ul>
           <li><strong>Upload the floor plan page</strong>, the one with the room names and sizes. Septic, column and elevation sheets cannot be priced as a house.</li>
-          <li><strong>A PDF from your architect reads best.</strong> If it has several pages, the first page is the one checked against its printed sizes.</li>
+          <li><strong>A PDF from your architect reads best.</strong> We use room names on the first 30 pages to pick the floor plan automatically. If we find no room names, we start with page 1. Select <strong>Choose another page</strong> during review to switch.</li>
           <li><strong>For a screenshot or photo</strong>, fill the frame with the plan and make sure the room sizes can be read.</li>
         </ul>
         <p className="no-plan">No plan to hand? <Link href="/boq/new?method=manual">Build the estimate from the floor area</Link>.</p>
@@ -175,15 +176,13 @@ export default function UploadStep({ onFileSelect, error, onDismissError }: Uplo
           border-radius: var(--radius-lg);
           padding: var(--spacing-2xl);
           text-align: center;
-          transition: all 0.2s ease;
           cursor: pointer;
           background: rgba(6, 20, 47, 0.02);
         }
 
-        .drop-zone:hover,
         .drop-zone.dragging {
-          border-color: var(--color-accent);
-          background: rgba(78, 154, 247, 0.08);
+          border-color: var(--color-estimate-action);
+          background: var(--color-accent-bg);
         }
 
         /* Hidden from sight but still reachable by keyboard: display: none
@@ -198,8 +197,8 @@ export default function UploadStep({ onFileSelect, error, onDismissError }: Uplo
         }
 
         .drop-zone:focus-within {
-          border-color: var(--color-accent);
-          outline: 2px solid var(--color-accent);
+          border-color: var(--color-estimate-action);
+          outline: 3px solid var(--color-focus-ring);
           outline-offset: 2px;
         }
 
@@ -228,13 +227,19 @@ export default function UploadStep({ onFileSelect, error, onDismissError }: Uplo
         .upload-icon {
           width: 80px;
           height: 80px;
-          border-radius: var(--radius-full);
-          background: rgba(78, 154, 247, 0.08);
+          border-radius: var(--radius-lg);
           display: flex;
           align-items: center;
           justify-content: center;
-          color: var(--color-accent);
-          border: 1px solid rgba(78, 154, 247, 0.2);
+        }
+
+        .type-icon {
+          display: grid;
+          place-items: center;
+          flex: none;
+          width: 24px;
+          height: 24px;
+          border-radius: var(--radius-sm);
         }
 
         .drop-text {
@@ -249,23 +254,38 @@ export default function UploadStep({ onFileSelect, error, onDismissError }: Uplo
         }
 
         .browse-btn {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
           padding: var(--spacing-sm) var(--spacing-lg);
-          background: var(--color-primary);
+          background: var(--color-estimate-action);
           color: var(--color-text-inverse);
           border-radius: var(--radius-md);
           font-size: 0.875rem;
-          font-weight: 500;
-          box-shadow: 0 10px 20px rgba(6, 20, 47, 0.12);
+          font-weight: 600;
         }
 
-        .drop-label:hover .browse-btn {
-          background: var(--color-primary-dark);
+        @media (hover: hover) and (pointer: fine) {
+          .drop-zone:hover {
+            border-color: var(--color-estimate-action);
+            background: var(--color-accent-bg);
+          }
+          .drop-label:hover .browse-btn {
+            background: var(--color-accent-dark);
+          }
+        }
+
+        @media (max-width: 480px) {
+          .drop-zone { padding: var(--spacing-md); }
         }
 
         .file-types {
           display: flex;
           align-items: center;
           gap: var(--spacing-xs);
+        }
+
+        .file-types {
           font-size: 0.8125rem;
           color: var(--color-text-secondary);
         }
@@ -283,7 +303,10 @@ export default function UploadStep({ onFileSelect, error, onDismissError }: Uplo
         }
 
         .dismiss-btn {
-          margin-left: auto;
+          flex: 0 0 44px;
+          min-height: 44px;
+          align-items: center;
+          justify-content: center;
           background: none;
           border: none;
           color: var(--color-error);
@@ -338,7 +361,10 @@ export default function UploadStep({ onFileSelect, error, onDismissError }: Uplo
         }
 
         .no-plan :global(a) {
-          color: var(--color-accent-dark);
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+          color: var(--color-link);
           font-weight: 600;
         }
       `}</style>
