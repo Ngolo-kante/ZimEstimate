@@ -32,17 +32,7 @@ import { useBoqWizardStore } from '@/store/boqWizardStore';
 import { loadPdfExport, PDF_LOAD_ERROR } from '@/lib/loadPdfExport';
 import { getBestPrice } from '@/lib/materials';
 import { getVerifiedPrice, VERIFIED_PRICES_CHECKED_ON } from '@/lib/pricing/verifiedPrices';
-
-/**
- * Where an unsigned-in Save stashes its work across the trip to /auth/login.
- *
- * Reading the floor plan is a paid Gemini call, so a save that lost the
- * result and made the user re-upload and re-scan the plan to try again would
- * cost them a second analysis as well as their patience. VisionTakeoffWizard
- * reads this back on mount and calls restoreResults to jump straight to this
- * step, then passes autoSave so the interrupted save completes itself.
- */
-export const PENDING_VISION_SAVE_KEY = 'zimestimate_vision_pending_save';
+import { newVisionSave, visionAuthUrl, writeVisionSave, type PendingVisionSave } from '@/lib/vision/pendingSave';
 
 interface BOQResultsStepProps {
   items: GeneratedBOQItem[];
@@ -57,7 +47,9 @@ interface BOQResultsStepProps {
   onBack: () => void;
   onStartOver: () => void;
   /** True when this render is a resume after signing in — fires Save once, automatically. */
-  autoSave?: boolean;
+  autoSave: boolean;
+  pending: PendingVisionSave | null;
+  onSaveFailure: (draft: PendingVisionSave) => void;
 }
 
 interface EditingState {
@@ -126,10 +118,13 @@ export default function BOQResultsStep({
   onItemRemove,
   onBack,
   onStartOver,
-  autoSave = false,
+  autoSave,
+  pending,
+  onSaveFailure,
 }: BOQResultsStepProps) {
   const router = useRouter();
-  const { isAuthenticated } = useAuth();
+  const { user, isAuthenticated } = useAuth();
+  const saving = useRef(false);
   const { formatPrice } = useCurrency();
   const grossArea = formatQuantity(areas.gross, 'm²');
   const areaDetails = [
@@ -158,14 +153,19 @@ export default function BOQResultsStep({
   }, [projectInfo.siteSlope, projectInfo.soilType]);
 
   useEffect(() => {
-    updateProjectDetails({
-      name: projectInfo.name,
-      locationType: projectInfo.locationType,
-      locationCity: projectInfo.location,
-      soilType: projectInfo.soilType === 'not_sure' ? '' : projectInfo.soilType,
-      siteSlope: projectInfo.siteSlope,
-      floorPlanSize: areas.gross.toFixed(0),
-    });
+    try {
+      updateProjectDetails({
+        name: projectInfo.name,
+        locationType: projectInfo.locationType,
+        locationCity: projectInfo.location,
+        soilType: projectInfo.soilType === 'not_sure' ? '' : projectInfo.soilType,
+        siteSlope: projectInfo.siteSlope,
+        floorPlanSize: areas.gross.toFixed(0),
+      });
+    } catch {
+      // This also writes the manual builder's local cache. A full quota must
+      // not close these results before the person can save or export them.
+    }
   }, [projectInfo, areas.gross, updateProjectDetails]);
 
   // Group items by category
@@ -281,12 +281,15 @@ export default function BOQResultsStep({
     window.open(`https://wa.me/?text=${encodedText}`, '_blank');
   };
 
+  const results = { projectInfo, config, editedRooms, generatedBOQ: items };
   const handleSave = async () => {
-    if (isAuthenticated) {
-      // Save project to database
+    if (saving.current) return;
+    if (user) {
+      saving.current = true;
+      let recoveryFailed = false;
       setIsSaving(true);
       setSaveError(null);
-      setSaveMessage('Creating your project...');
+      setSaveMessage(pending?.projectId ? 'Saving materials...' : 'Creating your project...');
       setSaveSteps([
         { label: 'Creating project', status: 'active' },
         { label: 'Saving materials', status: 'pending' },
@@ -303,8 +306,8 @@ export default function BOQResultsStep({
           ? 'entire_house'
           : selectedStages[0];
 
-        // Create project
-        const { project, error: createError } = await createProject({
+        const draft = pending ? { ...pending, results } : newVisionSave(results, user.id);
+        const details = {
           name: projectInfo.name || 'Vision Takeoff Project',
           location: locationLabel,
           scope: projectScope,
@@ -312,46 +315,60 @@ export default function BOQResultsStep({
           selected_stages: !hasFullHouse && selectedStages.length > 0 ? selectedStages : null,
           soil_type: projectInfo.soilType || null,
           site_slope: projectInfo.siteSlope || null,
-          geotech_report_uploaded: Boolean(geotechDocument?.id),
-          geotech_report_uploaded_at: geotechDocument?.createdAt || null,
-          geotech_report_document_id: geotechDocument?.id || null,
-          geotech_analysis_mode: geotechDocument?.id ? 'pro_available' : 'manual',
-        });
+        } satisfies Parameters<typeof createProject>[0];
 
-        if (createError || !project) {
-          throw createError || new Error('Failed to create project');
-        }
+        const createDraft = async () => {
+          const { project, error } = await createProject({
+            ...details,
+            geotech_report_uploaded: Boolean(geotechDocument?.id),
+            geotech_report_uploaded_at: geotechDocument?.createdAt || null,
+            geotech_report_document_id: geotechDocument?.id || null,
+            geotech_analysis_mode: geotechDocument?.id ? 'pro_available' : 'manual',
+          });
+          if (error || !project) throw error || new Error('Failed to create project');
+          return project;
+        };
 
-        setSaveMessage('Saving materials...');
-        setSaveSteps(prev => prev.map((step, index) => {
-          if (index === 0) return { ...step, status: 'done' };
-          if (index === 1) return { ...step, status: 'active' };
-          return step;
-        }));
+        const saveItems = async (projectId: string) => {
+          setSaveMessage('Saving materials...');
+          setSaveSteps(prev => prev.map((step, index) => {
+            if (index === 0) return { ...step, status: 'done' };
+            if (index === 1) return { ...step, status: 'active' };
+            return step;
+          }));
 
-        // Convert items to database format
-        const boqItems = items.map((item, index) => ({
-          material_id: item.materialId,
-          material_name: item.materialName,
-          category: item.category,
-          quantity: item.quantity,
-          unit: item.unit,
-          unit_price_usd: item.unitPriceUsd,
-          unit_price_zwg: item.unitPriceZwg,
-          notes: item.calculationNote,
-          sort_order: index,
-        }));
+          const boqItems = items.map((item, index) => ({
+            material_id: item.materialId,
+            material_name: item.materialName,
+            category: item.category,
+            quantity: item.quantity,
+            unit: item.unit,
+            unit_price_usd: item.unitPriceUsd,
+            unit_price_zwg: item.unitPriceZwg,
+            notes: item.calculationNote,
+            sort_order: index,
+          }));
 
-        // Save BOQ items
-        const { project: savedProject, items: savedItems, error: saveError } = await saveProjectWithItems(
-          project.id,
-          { status: 'active' },
-          boqItems
+          // The user may have changed configuration between attempts.
+          const { project, items: savedItems, error } = await saveProjectWithItems(
+            projectId,
+            { ...(draft.projectId ? details : {}), status: 'active' },
+            boqItems,
+          );
+          if (error || !project) throw error || new Error('Could not confirm the project was saved.');
+          return { savedProject: project, savedItems };
+        };
+
+        const { savedProject, savedItems } = await writeVisionSave(
+          draft, user.id, createDraft, saveItems,
+          (failed, stored) => {
+            onSaveFailure(failed);
+            recoveryFailed = !stored;
+            if (stored && window.location.pathname === '/ai/vision-takeoff' && window.location.search !== `?resume=${failed.id}`) {
+              window.history.replaceState(null, '', `?resume=${failed.id}`);
+            }
+          },
         );
-
-        if (saveError) {
-          throw saveError;
-        }
 
         setSaveSteps(prev => prev.map((step, index) => {
           if (index <= 1) return { ...step, status: 'done' };
@@ -368,20 +385,26 @@ export default function BOQResultsStep({
         await new Promise(resolve => setTimeout(resolve, 1000));
 
         setOptimisticProjectCard({
-          id: project.id,
+          id: savedProject.id,
           name: projectInfo.name || 'Vision Takeoff Project',
           location: locationLabel || '',
           type: 'vision',
         });
         setCreatedProjectSnapshot({
-          project: savedProject || project,
+          project: savedProject,
           items: savedItems || [],
         });
 
         // Redirect to projects page
-        router.push(`/projects?saved=${project.id}&refresh=1`);
+        const destination = `/projects?saved=${encodeURIComponent(savedProject.id)}&refresh=1`;
+        if (pending) router.replace(destination);
+        else router.push(destination);
       } catch (err) {
-        setSaveError(err instanceof Error ? err.message : 'Failed to save project');
+        const message = err instanceof Error ? err.message : 'Failed to save project.';
+        setSaveError(recoveryFailed
+          ? `${message} Browser storage is unavailable. Keep this page open and retry here or download your PDF.`
+          : message);
+        saving.current = false;
         setIsSaving(false);
       }
     } else {
@@ -390,39 +413,24 @@ export default function BOQResultsStep({
     }
   };
 
-  // Fires the interrupted save exactly once, as soon as this render is the
-  // resumed one. isAuthenticated is already true by the time autoSave is set
-  // — VisionTakeoffWizard only restores after auth has resolved — so this
-  // reaches the real save branch above rather than reopening the prompt.
   const autoSavedRef = useRef(false);
   useEffect(() => {
-    if (!autoSave || autoSavedRef.current) return;
+    if (!autoSave || autoSavedRef.current || !user || user.id !== pending?.ownerId) return;
     autoSavedRef.current = true;
     void handleSave();
-    // handleSave closes over items/projectInfo/config, which are exactly what
-    // was just restored — re-running this on every one of their changes would
-    // defeat the "once" guard above, so it is intentionally omitted.
+    // Only the initial restored results should trigger a write.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoSave]);
+  }, [autoSave, user, pending]);
 
-  /**
-   * Persists what would otherwise be lost on the redirect, then sends the
-   * user to sign in or register. Mirrors the manual builder's
-   * persistInSessionAndRedirect and the BOQ Scanner's equivalent — same
-   * shape, because a user should not be able to tell which tool they were
-   * using from how the sign-in interruption behaves.
-   */
-  const persistAndRedirect = (url: string) => {
-    try {
-      localStorage.setItem(
-        PENDING_VISION_SAVE_KEY,
-        JSON.stringify({ projectInfo, config, editedRooms, generatedBOQ: items }),
-      );
-    } catch {
-      // Private browsing, or storage disabled — the redirect still works,
-      // the automatic resume on return just will not.
+  const persistAndRedirect = (route: '/auth/login' | '/auth/signup') => {
+    const draft = pending ? { ...pending, results } : newVisionSave(results);
+    const url = visionAuthUrl(route, draft);
+    if (url) {
+      window.location.href = url;
+      return;
     }
-    window.location.href = url;
+    setShowSavePrompt(false);
+    setSaveError('We couldn’t keep your estimate for sign-in. Keep this page open, enable browser storage and try again, or download your PDF.');
   };
 
   return (
@@ -455,10 +463,12 @@ export default function BOQResultsStep({
       </div>
 
       {/* Error Display */}
-      {saveError && (
-        <div className="save-error">
-          {saveError}
-        </div>
+      {saveError ? (
+        <div className="save-error" role="alert">{saveError}</div>
+      ) : pending && !autoSave && !isSaving && (
+        <p role="status">{pending.ownerId
+          ? 'Your estimate is restored. Choose Save to retry.'
+          : 'Allow browser storage and choose Save to retry. Keep this page open or download your PDF.'}</p>
       )}
 
       <ReviewWorkspace
@@ -665,12 +675,12 @@ export default function BOQResultsStep({
 
       {/* Footer Actions */}
       <div className="footer-actions">
-        <button className="btn btn-secondary" onClick={onBack}>
+        <button className="btn btn-secondary" onClick={onBack} disabled={isSaving}>
           <ArrowLeft size={18} weight="bold" />
           Back to Configuration
         </button>
 
-        <button className="btn btn-ghost" onClick={onStartOver}>
+        <button className="btn btn-ghost" onClick={onStartOver} disabled={isSaving}>
           <ArrowsClockwise size={18} weight="light" />
           Start Over
         </button>
@@ -699,16 +709,13 @@ export default function BOQResultsStep({
               </button>
               <button
                 className="btn btn-primary"
-                onClick={() => persistAndRedirect('/auth/login?redirect=/ai/vision-takeoff')}
+                onClick={() => persistAndRedirect('/auth/login')}
               >
                 Sign In
               </button>
               <button
                 className="btn btn-accent"
-                // The route was /auth/register, which does not exist in this
-                // app — only /auth/signup does. Fixed alongside the persist
-                // change since it is the same button.
-                onClick={() => persistAndRedirect('/auth/signup?redirect=/ai/vision-takeoff')}
+                onClick={() => persistAndRedirect('/auth/signup')}
               >
                 Create Account
               </button>

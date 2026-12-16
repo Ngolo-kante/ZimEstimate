@@ -13,7 +13,8 @@ import PdfPageChooser from './PdfPageChooser';
 import ProjectInfoStep from './steps/ProjectInfoStep';
 import ConfigurationStep from './steps/ConfigurationStep';
 import CalculationAnimation from './steps/CalculationAnimation';
-import BOQResultsStep, { PENDING_VISION_SAVE_KEY } from './steps/BOQResultsStep';
+import BOQResultsStep from './steps/BOQResultsStep';
+import { clearVisionSave, pruneVisionSaves, resumeVisionSave, type PendingVisionSave } from '@/lib/vision/pendingSave';
 import { readEstimateHandoff } from '@/lib/estimateHandoff';
 import WorkflowProgress from '@/components/boq/WorkflowProgress';
 
@@ -41,7 +42,7 @@ const VISION_STEP_INDEX = {
 export default function VisionTakeoffWizard() {
   const wizard = useVisionTakeoff();
   const { state } = wizard;
-  const { isAuthenticated } = useAuth();
+  const { user, isLoading } = useAuth();
   const progressStep = VISION_STEP_INDEX[state.step];
   const reduceMotion = useReducedMotion();
   const recovering = state.step === 'upload' && wizard.failure !== null && state.uploadedFile !== null;
@@ -67,47 +68,42 @@ export default function VisionTakeoffWizard() {
   useEffect(() => {
     if (handoffRead.current) return;
     handoffRead.current = true;
+    pruneVisionSaves();
     const details = readEstimateHandoff('upload');
     if (details) wizard.updateProjectInfo({ name: details.name, location: details.location });
   }, [wizard]);
 
-  // True only for the render right after a save was resumed, so
-  // BOQResultsStep knows to complete it automatically rather than wait for a
-  // second click on a button the user already pressed once.
-  const [justResumed, setJustResumed] = useState(false);
+  const [pending, setPending] = useState<PendingVisionSave | null>(null);
+  const [autoSave, setAutoSave] = useState(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
   /** The page chooser is open, for a PDF of several pages. */
   const [choosingPage, setChoosingPage] = useState(false);
   const canChoosePage = state.uploadedFile?.type === 'application/pdf' && (wizard.pdfPage?.pages ?? 1) > 1;
-  const resumedRef = useRef(false);
-
+  const { restoreResults } = wizard;
+  const ownerId = user?.id;
   useEffect(() => {
-    if (resumedRef.current || !isAuthenticated) return;
+    if (isLoading || !ownerId || state.step !== 'upload' || state.uploadedFile) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    resumeVisionSave(window.location.search, ownerId, signal).then(resumed => {
+      if (signal.aborted || !resumed) return;
+      restoreResults(resumed.draft.results);
+      setPending(resumed.draft);
+      setAutoSave(resumed.autoSave);
+    }).catch(() => {
+      if (!signal.aborted) setResumeError('Allow browser storage and reload this link to recover your estimate.');
+    });
+    return () => controller.abort();
+  }, [isLoading, ownerId, state.step, state.uploadedFile, restoreResults]);
 
-    let stored: string | null = null;
-    try {
-      stored = localStorage.getItem(PENDING_VISION_SAVE_KEY);
-    } catch {
-      return;
+  const discardPending = () => {
+    if (pending) {
+      clearVisionSave(pending.id);
+      window.history.replaceState(null, '', window.location.pathname);
     }
-    if (!stored) return;
-
-    resumedRef.current = true;
-    localStorage.removeItem(PENDING_VISION_SAVE_KEY);
-
-    try {
-      const restored = JSON.parse(stored);
-      wizard.restoreResults(restored);
-      setJustResumed(true);
-    } catch {
-      // Malformed payload — the wizard just starts fresh, the same as it
-      // always did before this existed. Nothing left to clean up; the key
-      // is already removed above.
-    }
-    // wizard is a fresh object every render (useVisionTakeoff returns a new
-    // one each time); depending on it here would re-run this on every state
-    // change, defeating resumedRef's one-shot guard.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthenticated]);
+    setPending(null);
+    setAutoSave(false);
+  };
 
   return (
     <div className="vision-takeoff-wizard">
@@ -156,8 +152,8 @@ export default function VisionTakeoffWizard() {
         {state.step === 'upload' && !recovering && (
           <UploadStep
             onFileSelect={wizard.handleFileUpload}
-            error={state.error}
-            onDismissError={wizard.dismissFailure}
+            error={state.error || resumeError}
+            onDismissError={() => { setResumeError(null); wizard.dismissFailure(); }}
           />
         )}
 
@@ -215,7 +211,7 @@ export default function VisionTakeoffWizard() {
             onKeepCurrent={wizard.keepCurrentScan}
             onManualEntry={wizard.goToManualEntry}
             onConfirm={wizard.confirmDimensions}
-            onBack={wizard.clearFile}
+            onBack={() => { discardPending(); wizard.clearFile(); }}
           />
         )}
 
@@ -263,9 +259,11 @@ export default function VisionTakeoffWizard() {
             editedRooms={state.editedRooms}
             onItemUpdate={wizard.updateBOQItem}
             onItemRemove={wizard.removeBOQItem}
-            onBack={() => wizard.goToStep('config')}
-            onStartOver={wizard.reset}
-            autoSave={justResumed}
+            onBack={() => { setAutoSave(false); wizard.goToStep('config'); }}
+            onStartOver={() => { discardPending(); wizard.reset(); }}
+            pending={pending}
+            onSaveFailure={(draft) => { setAutoSave(false); setPending(draft); }}
+            autoSave={autoSave}
           />
         )}
         </motion.div>
