@@ -29,7 +29,7 @@ const estimateStarts = [
   {
     title: 'Answer guided questions',
     category: 'Guided build',
-    description: 'Answer guided questions and create a complete construction BOQ.',
+    description: 'Build a full house BOQ, one question at a time.',
     detail: 'Best for a full house or detailed build',
     href: '/boq/new?method=manual&fresh=1',
     icon: PencilLine,
@@ -38,7 +38,7 @@ const estimateStarts = [
   {
     title: 'Upload a floor plan',
     category: 'Floor plan',
-    description: 'Let AI read room sizes, doors, and windows, then generate the quantities.',
+    description: 'AI reads the rooms, doors and windows for you.',
     detail: 'PDF, PNG, JPG or WEBP',
     href: '/ai/vision-takeoff',
     icon: UploadSimple,
@@ -46,7 +46,7 @@ const estimateStarts = [
   {
     title: 'Scan an existing quote',
     category: 'Document scan',
-    description: 'Turn a photographed supplier quote or BOQ into a project you can manage.',
+    description: 'Turn a photo of a supplier quote into a project.',
     detail: 'Figures are read from the document',
     href: '/ai/boq-scanner',
     icon: FileText,
@@ -54,7 +54,7 @@ const estimateStarts = [
   {
     title: 'Estimate a smaller project',
     category: 'Focused build',
-    description: 'Generate a focused BOQ for solar, water, boreholes, septic, fencing, or paving.',
+    description: 'Solar, boreholes, tanks, septic, fencing or paving.',
     detail: 'Typically takes 4-7 minutes',
     href: '/quick-projects',
     icon: Lightning,

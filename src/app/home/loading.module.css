@@ -464,8 +464,6 @@
   border: 1px solid var(--studio-line);
   border-radius: 14px;
   background-color: var(--studio-steel);
-  background-image: var(--studio-grid);
-  background-size: var(--studio-grid-size);
 }
 
 .headingLine {

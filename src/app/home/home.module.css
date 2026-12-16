@@ -122,8 +122,6 @@ numbered annotations retain the app's drawing language. */
   border-radius: 14px;
   border: 1px solid var(--studio-line);
   background-color: var(--studio-steel);
-  background-image: var(--studio-grid);
-  background-size: var(--studio-grid-size);
   color: var(--color-on-navy);
 }
 
