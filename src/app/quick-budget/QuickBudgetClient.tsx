@@ -8,7 +8,7 @@ import { useRouter } from 'next/navigation';
 import MainLayout from '@/components/layout/MainLayout';
 import Input from '@/components/ui/Input';
 import Button from '@/components/ui/Button';
-import { displayCoverage, estimateStageReach, stageStatusFromParams, stageStatusToParams, type StageId, type StageReachResult, type StageStatus, typicalRoomCount } from '@/lib/estimators/stageBudgetEstimator';
+import { displayCoverage, estimateStageReach, fundingLabels, isPricedLine, stageStatusFromParams, stageStatusToParams, type StageId, type StageReachResult, type StageStatus, typicalRoomCount } from '@/lib/estimators/stageBudgetEstimator';
 import { addLaterFromParam, addLaterItemFor, type AddLaterId } from '@/lib/estimators/addLater';
 import { HOUSE_DEFAULTS, HOUSE_PROFILES, HOUSE_BRICKS, HOUSE_BRICK_LABELS, HOUSE_FLOORS, HOUSE_FLOOR_LABELS, floorsFromParam, type HouseFloors, brickFromParam, defaultBrickFor, type HouseBrick, type HouseLocation } from '@/lib/estimators/houseBudgetOptions';
 import { generateBOQFromBasics, ManualBuilderConfig } from '@/lib/calculations';
@@ -95,6 +95,16 @@ const profileOptions = [
   },
 ] as const;
 
+function houseCoverage(estimate: StageReachResult) {
+  const percent = displayCoverage(estimate.coveragePercent);
+  if (estimate.funding === 'quotes') {
+    const coverage = estimate.estimatedTotalUsd ? ` · ${percent}% of priced work covered` : '';
+    return `Priced subtotal ${formatExactUsd(estimate.estimatedTotalUsd)}${coverage}. Add from your quote · ${estimate.quotes.join(', ')}`;
+  }
+  if (estimate.funding === 'short') return `${percent}% of selected costs covered`;
+  return fundingLabels[estimate.funding];
+}
+
 /** Save and export the full cost of the chosen work, including deferred extras. */
 export function houseBudgetPayload(estimate: StageReachResult, detailedItems: GeneratedBOQItem[]) {
   const included = estimate.rows.filter(row => row.status === 'build');
@@ -105,12 +115,12 @@ export function houseBudgetPayload(estimate: StageReachResult, detailedItems: Ge
     scope,
     selected_stages: included.length === estimate.rows.length ? null : stages,
     budget_target_usd: estimate.budgetUsd,
-    description: `Budget check: ${formatExactUsd(estimate.budgetUsd)} budget, ${displayCoverage(estimate.coveragePercent)}% coverage.`,
+    description: `Budget check · ${formatExactUsd(estimate.budgetUsd)} budget. ${houseCoverage(estimate)}.`,
   };
   const items = detailedItems.filter(item => stages.includes(boqStage(item.category)));
   const totals = items.reduce(
     (acc, item) => {
-      acc.usd += item.totalUsd || 0;
+      if (isPricedLine(item)) acc.usd += item.totalUsd;
       acc.zwg += item.totalZwg || 0;
       return acc;
     },
@@ -293,7 +303,7 @@ export default function QuickBudgetPage() {
 
   const nextLockedStage = useMemo(() => {
     if (!stageEstimate) return null;
-    return stageEstimate.rows.find((stage) => stage.status === 'build' && !stage.affordable) ?? null;
+    return stageEstimate.rows.find((stage) => stage.status === 'build' && stage.cumulativeCostUsd > stageEstimate.budgetUsd) ?? null;
   }, [stageEstimate]);
 
   const locationLabel = useMemo(() => {
@@ -326,10 +336,16 @@ export default function QuickBudgetPage() {
   const changedChoices = Object.keys(choices).filter(key => baseline && choices[key] !== baseline.choices[key]);
   const difference = stageEstimate && baseline ? Math.round(stageEstimate.estimatedTotalUsd) - Math.round(baseline.total) : 0;
   const overallPercent = stageEstimate ? displayCoverage(stageEstimate.coveragePercent) : 0;
-  const pricedStages = stageEstimate?.rows.filter(stage => stage.status === 'build' && stage.stageCostUsd > 0) ?? [];
-  const buildStageCount = pricedStages.length;
-  const affordableStageCount = pricedStages.filter(stage => stage.affordable).length;
+  const needsQuotes = stageEstimate?.funding === 'quotes';
+  const deferredQuotes = stageEstimate?.addLater.some(item => !item.included && item.quotes.length > 0);
+  const currentStages = stageEstimate?.rows.filter(stage => stage.status === 'build' && !stage.deferred) ?? [];
+  const buildStageCount = currentStages.length;
+  const affordableStageCount = currentStages.filter(stage => stage.affordable).length;
   const partialScope = stageEstimate?.rows.some(row => row.status !== 'build');
+  const subtotalLabel = needsQuotes ? 'Priced subtotal'
+    : !includeLabor ? 'Materials only'
+    : partialScope ? 'Selected work'
+    : stageEstimate?.addLater.some(item => !item.included) ? 'To move in' : 'Full build';
   const currentMaterials = useMemo(() => detailedItems.filter(item => {
     const extra = addLaterItemFor(item);
     return !extra || addLater.includes(extra);
@@ -342,16 +358,16 @@ export default function QuickBudgetPage() {
     });
 
   const coverageTone = useMemo(() => {
-    if (!stageEstimate) return 'idle';
-    if (overallPercent >= 90) return 'secure';
+    if (!stageEstimate || stageEstimate.funding === 'deferred') return 'idle';
+    if (stageEstimate.funding === 'quotes') return 'quotes';
+    if (overallPercent === 100) return 'secure';
     if (overallPercent >= 55) return 'balanced';
     return 'fragile';
   }, [overallPercent, stageEstimate]);
 
   const coverageLabel = useMemo(() => {
     if (!stageEstimate) return 'Waiting for inputs';
-    if (stageEstimate.estimatedTotalUsd === 0) return 'All items deferred';
-    if (overallPercent >= 100) return 'Fully funded';
+    if (stageEstimate.funding !== 'short') return fundingLabels[stageEstimate.funding];
     if (overallPercent >= 70) return 'Strong partial coverage';
     if (overallPercent >= 45) return 'Early-stage funding';
     return 'Insufficient funding';
@@ -460,11 +476,12 @@ export default function QuickBudgetPage() {
 
     const shareText = [
       'ZimEstimate Quick Budget Check',
-      `Budget: $${Math.round(parsedBudget).toLocaleString()}`,
+      `Budget: ${formatExactUsd(parsedBudget)}`,
       `Floor Area: ${parsedArea} m2`,
       `Location: ${locationLabel}`,
-      `Coverage: ${overallPercent}%`,
-      `Likely Reach: ${stageEstimate.reachableStageLabel}`,
+      includeLabor ? 'Materials and labour' : 'Materials only',
+      houseCoverage(stageEstimate),
+      ...(stageEstimate.reachableStageId ? [`Likely Reach: ${stageEstimate.reachableStageLabel}`] : []),
     ].join('\n');
 
     /* A link that rebuilds this estimate. It used to be window.location.href —
@@ -719,8 +736,8 @@ export default function QuickBudgetPage() {
                 : estimatorErrors.area ? <p>Enter the floor area to see your estimate.</p>
                 : stageEstimate ? <>
                   <div>
-                    <strong>{formatUsd(stageEstimate.estimatedTotalUsd)} estimated</strong>
-                    <p>{buildStageCount ? `${overallPercent}% covered` : 'All items deferred'} · {includeLabor ? 'With labour' : 'Materials only'}</p>
+                    <strong>{formatUsd(stageEstimate.estimatedTotalUsd)} {needsQuotes ? 'priced subtotal' : 'estimated'}</strong>
+                    <p>{stageEstimate.funding === 'short' ? `${overallPercent}% covered` : coverageLabel} · {includeLabor ? 'With labour' : 'Materials only'}</p>
                   </div>
                   <a href="#budget-results">View full results</a>
                 </> : null}
@@ -899,8 +916,8 @@ export default function QuickBudgetPage() {
                     }}
                   >
                     <div>
-                      <span>Coverage</span>
-                      <strong>{overallPercent}%</strong>
+                      <span>{needsQuotes ? 'Priced work' : 'Coverage'}</span>
+                      <strong>{needsQuotes && !stageEstimate.estimatedTotalUsd ? '—' : `${overallPercent}%`}</strong>
                     </div>
                   </div>
                   <span className={`status-pill tone-${coverageTone}`}>{coverageLabel}</span>
@@ -908,28 +925,32 @@ export default function QuickBudgetPage() {
 
                   <div className="result-stats">
                     <article className="move-in-total">
-                      <span><HouseLine size={16} weight="duotone" aria-hidden="true" /> {partialScope ? 'Selected work' : includeLabor ? 'To move in' : 'Materials only'}</span>
+                      <span><HouseLine size={16} weight="duotone" aria-hidden="true" /> {subtotalLabel}</span>
                       <strong>{formatUsd(stageEstimate.estimatedTotalUsd)}</strong>
                       {stageEstimate.addLaterUsd > 0 && (
-                        <small className="add-later-total">+ {formatUsd(stageEstimate.addLaterUsd)} to add later</small>
+                        <small className="add-later-total">+ {formatUsd(stageEstimate.addLaterUsd)} to add later{deferredQuotes && ' plus quotes'}</small>
                       )}
                     </article>
                     <article>
                       <span>Stages covered</span>
                       <strong>{buildStageCount ? `${affordableStageCount} / ${buildStageCount}` : '—'}</strong>
                     </article>
-                    <article className={stageEstimate.budgetUsd >= stageEstimate.estimatedTotalUsd ? 'spare' : 'short'}>
+                    {needsQuotes ? <article>
+                      <span>Quotes needed</span>
+                      <strong>{stageEstimate.quotes.length}</strong>
+                    </article> : <article className={stageEstimate.budgetUsd >= stageEstimate.estimatedTotalUsd ? 'spare' : 'short'}>
                       <span>{stageEstimate.budgetUsd >= stageEstimate.estimatedTotalUsd ? 'To spare' : 'Short by'}</span>
                       <strong>{formatUsd(stageEstimate.budgetUsd < stageEstimate.estimatedTotalUsd
                         ? Math.ceil(stageEstimate.estimatedTotalUsd - stageEstimate.budgetUsd)
                         : Math.floor(stageEstimate.budgetUsd - stageEstimate.estimatedTotalUsd))}</strong>
-                    </article>
+                    </article>}
                   </div>
                 </div>
 
                 <div className="guidance">
+                  {needsQuotes && <p><strong>Add from your quote</strong> · {stageEstimate.quotes.join(', ')}. Coverage excludes these costs.</p>}
                   {nextLockedStage ? <>
-                    <strong>About {formatUsd(Math.ceil(gap))} more to finish {nextLockedStage.label}</strong>
+                    <strong>About {formatUsd(Math.ceil(gap))} more {needsQuotes ? 'for priced work through' : 'to finish'} {nextLockedStage.label}</strong>
                     <details className="savings">
                       <summary>Try extra savings</summary>
                       <label htmlFor="extra-savings">Extra savings beyond this budget (USD)</label>
@@ -937,11 +958,11 @@ export default function QuickBudgetPage() {
                         value={savings} placeholder="0" onChange={event => setSavings(event.target.value)} />
                       <p aria-live="polite">{remaining === null ? 'Enter zero or a positive amount.'
                         : remaining > 0 ? formatUsd(Math.ceil(remaining)) + ' still needed for ' + nextLockedStage.label
-                          : 'These savings cover ' + nextLockedStage.label + '.'}</p>
+                          : 'These savings cover ' + (needsQuotes ? 'priced work through ' : '') + nextLockedStage.label + '.'}</p>
                       <small>For this page only. Your budget stays unchanged.</small>
                     </details>
-                  </> : buildStageCount === 0 ? 'All remaining items are deferred. Select an item below to include it now.'
-                    : <>Your budget covers every selected stage{stageEstimate.budgetUsd > stageEstimate.estimatedTotalUsd ? <>, with about <strong>{formatUsd(Math.floor(stageEstimate.budgetUsd - stageEstimate.estimatedTotalUsd))}</strong> to spare</> : ''}.</>}
+                  </> : needsQuotes ? null : buildStageCount === 0 ? 'All remaining items are deferred. Select an item below to include it now.'
+                    : <>{coverageLabel}{stageEstimate.budgetUsd > stageEstimate.estimatedTotalUsd ? <>, with about <strong>{formatUsd(Math.floor(stageEstimate.budgetUsd - stageEstimate.estimatedTotalUsd))}</strong> to spare</> : ''}.</>}
                 </div>
 
                 <section className="comparison" aria-label="Compare estimates">
@@ -963,7 +984,7 @@ export default function QuickBudgetPage() {
                   </>}
                 </section>
 
-                <StageReachList rows={stageEstimate.rows} lines={currentMaterials} onStatusChange={setStatus} />
+                <StageReachList rows={stageEstimate.rows} reachableStageId={stageEstimate.reachableStageId} lines={currentMaterials} onStatusChange={setStatus} />
 
                 <section className="panel-card add-later" aria-labelledby="add-later-heading">
                   <div className="section-head"><h2 id="add-later-heading">ADD LATER</h2></div>
@@ -972,7 +993,7 @@ export default function QuickBudgetPage() {
                     {includeLabor && ' Prices include their labour.'}
                   </p>
                   <div className="add-later-items">
-                    {stageEstimate.addLater.map(({ id, label, why, usd }) => (
+                    {stageEstimate.addLater.map(({ id, label, why, usd, quotes }) => (
                       <label key={id} className="add-later-row">
                         <span className="add-later-check">
                           <input
@@ -988,14 +1009,15 @@ export default function QuickBudgetPage() {
                         <span className="add-later-copy">
                           <strong>{label}</strong>
                           <small id={`add-later-${id}-why`}>{why}</small>
+                          {quotes.length > 0 && <small>Add from your quote · {quotes.join(', ')}</small>}
                         </span>
-                        <strong className="add-later-price">{formatUsd(usd)}</strong>
+                        <strong className="add-later-price">{quotes.length && !usd ? '—' : formatUsd(usd)}</strong>
                       </label>
                     ))}
                   </div>
                   <p className="add-later-footer">
                     {stageEstimate.addLater.some((item) => !item.included)
-                      ? `Add later: ${formatUsd(stageEstimate.addLaterUsd)}`
+                      ? `Add later: ${formatUsd(stageEstimate.addLaterUsd)}${deferredQuotes ? ' plus quotes' : ''}`
                       : 'Everything is counted.'}
                   </p>
                 </section>
@@ -1029,10 +1051,10 @@ export default function QuickBudgetPage() {
                     action row every budget tab shows — the solar and borehole
                     explorers repeat it so switching tabs does not change what
                     the buttons at the bottom are or where they sit. */}
-                {houseBOQ && stageEstimate.addLaterUsd > 0 && (
+                {houseBOQ && (stageEstimate.addLaterUsd > 0 || deferredQuotes) && (
                   <p className="boq-scope">
-                    <strong>Full BOQ · {formatExactUsd(houseBOQ.totals.usd)}</strong><br />
-                    Saving or downloading includes {formatUsd(stageEstimate.addLaterUsd)} of deferred items.
+                    <strong>Full BOQ{(needsQuotes || deferredQuotes) && ' priced subtotal'} · {formatExactUsd(houseBOQ.totals.usd)}</strong><br />
+                    Saving or downloading includes deferred items ({formatUsd(stageEstimate.addLaterUsd)}{deferredQuotes && ' plus quotes'}).
                     Sharing keeps your current selections.
                   </p>
                 )}
@@ -1229,9 +1251,20 @@ export default function QuickBudgetPage() {
           letter-spacing: 0.06em;
           text-transform: uppercase;
           font-weight: 700;
-          white-space: nowrap;
+          max-width: 160px;
+          text-align: center;
           color: var(--color-budget-selected-text);
           background: var(--color-active-wash);
+        }
+
+        .status-pill.tone-idle {
+          color: var(--color-text-secondary);
+          background: var(--color-surface-quiet);
+        }
+
+        .status-pill.tone-quotes {
+          color: var(--color-admin-badge-ink);
+          background: var(--color-budget-warning-wash);
         }
 
         .status-pill.tone-secure {
@@ -1377,7 +1410,7 @@ export default function QuickBudgetPage() {
           cursor: pointer;
         }
         .add-later-row + .add-later-row { border-top: 1px solid var(--color-divider); }
-        .add-later-check { display: grid; place-items: center; min-height: 40px; }
+        .add-later-check { display: grid; place-items: center; min-height: 44px; }
         .add-later-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--color-focus-ring); cursor: pointer; }
         .add-later-check input:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 3px; }
         .add-later-copy { display: grid; gap: 3px; min-width: 0; }

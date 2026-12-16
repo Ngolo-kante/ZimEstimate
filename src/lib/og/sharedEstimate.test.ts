@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as calculations from '@/lib/calculations';
+import { ADD_LATER_IDS } from '@/lib/estimators/addLater';
 import { summariseSharedEstimate } from './sharedEstimate';
 import { encodeSolarExplorerState, SOLAR_EXPLORER_DEFAULTS } from '@/lib/quick-projects/solar/explorerUrl';
 import { encodeBoreholeExplorerState } from '@/lib/quick-projects/borehole/explorerUrl';
@@ -87,9 +89,58 @@ describe('link preview for a shared estimate', () => {
     expect(summary?.description).not.toMatch(/foundation/i);
   });
 
-  it('says so when the budget covers the whole build, rather than "100% of"', () => {
-    const summary = summariseSharedEstimate(new URLSearchParams('budget=60000&area=120&loc=rural&profile=economy'));
-    expect(summary?.lines[1]).toMatch(/^Covers the full build/);
+  it('reports move-in coverage until all extras are included, even after reaching the exterior', () => {
+    const params = new URLSearchParams('budget=60000&area=120&loc=rural&profile=economy');
+    const moveIn = summariseSharedEstimate(params)!;
+    expect(moveIn.lines[0]).toBe('Reaches: Interior & Finishing');
+    expect(moveIn.lines[1]).toMatch(/^Move-in costs covered/);
+    expect(moveIn.description).toContain('Move-in costs covered');
+    expect(moveIn.description).not.toMatch(/whole|full build/i);
+
+    params.set('add', 'boundary,paving');
+    const exterior = summariseSharedEstimate(params)!;
+    expect(exterior.lines[0]).toBe('Reaches: External Work');
+    expect(exterior.lines[1]).toMatch(/^Move-in costs covered/);
+
+    params.set('add', ADD_LATER_IDS.join(','));
+    const full = summariseSharedEstimate(params)!;
+    expect(full.lines[1]).toMatch(/^Covers the full build/);
+    expect(full.description).toMatch(/covers the full build/);
+    params.set('labour', '0');
+    const materials = summariseSharedEstimate(params)!;
+    expect(materials.lines[1]).toContain('Materials only');
+    expect(materials.description).not.toMatch(/move.in|full build/i);
+  });
+
+  it('does not give deferred-only work a funded stage', () => {
+    const params = new URLSearchParams('budget=500.25&area=120&done=substructure,superstructure,roofing,finishing');
+    const summary = summariseSharedEstimate(params)!;
+    expect(summary.lines).toEqual(['No work priced now', 'All remaining items deferred']);
+    expect(summary.description).not.toMatch(/100%|reaches|full build/i);
+  });
+
+  it('shows the priced subtotal and names missing quotes instead of promising a complete build', () => {
+    const lines = calculations.generateBOQFromBasics({
+      floorArea: 120, roomCount: 7, wallHeight: 3, brickTypes: ['common'], cementTypes: ['cement_425'],
+      includeLabor: true, scope: 'full_house',
+    });
+    const missing = lines.find(item => item.category === 'services')!;
+    missing.unitPriceUsd = 0;
+    missing.totalUsd = 0;
+    const generated = vi.spyOn(calculations, 'generateBOQFromBasics').mockReturnValue(lines);
+    try {
+      const params = new URLSearchParams({ budget: '1000000', area: '120', add: ADD_LATER_IDS.join(',') });
+      const summary = summariseSharedEstimate(params)!;
+      const subtotal = Math.round(lines.reduce((sum, item) => sum + item.totalUsd, 0)).toLocaleString('en-US');
+      expect(summary.lines[0]).toBe('Reaches: Roofing');
+      expect(summary.lines[1]).toContain(`Priced subtotal $${subtotal}`);
+      expect(summary.lines[2]).toContain('Add from your quote');
+      expect(summary.description).toContain(missing.materialName);
+      expect(summary.description).toContain('of priced work');
+      expect(JSON.stringify(summary)).not.toMatch(/move.in costs covered|full build|whole|fully funded/i);
+    } finally {
+      generated.mockRestore();
+    }
   });
 
   it('says plainly when a house budget does not reach the foundation', () => {

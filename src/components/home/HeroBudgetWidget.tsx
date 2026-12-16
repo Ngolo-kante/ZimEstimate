@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { CaretRight, CheckCircle } from '@phosphor-icons/react';
 import { parseBudgetInput } from '@/lib/estimators/budgetInput';
-import { displayCoverage, estimateStageReach } from '@/lib/estimators/stageBudgetEstimator';
+import { displayCoverage, estimateStageReach, fundingLabels } from '@/lib/estimators/stageBudgetEstimator';
 import { captureProductEvent, getBudgetBand } from '@/lib/productAnalytics';
 
 /**
@@ -226,20 +226,21 @@ export default function HeroBudgetWidget() {
       // A stage with nothing in it to pay for (the boundary wall and paving
       // are left to add later by default) reports itself complete. Drawn
       // like that, the wall stood finished at $1; it is not drawn at all.
-      map[row.id] = row.stageCostUsd > 0 ? row.coveragePercent : 0;
+      map[row.id] = row.stageCostUsd > 0 && !row.quotesPending ? row.coveragePercent : 0;
     });
     return map;
   }, [estimate]);
 
-  const fullyFunded = estimate ? estimate.coveragePercent >= 100 : false;
-
+  const moveInCovered = estimate?.funding === 'full' || estimate?.funding === 'move-in';
   const verdict = !estimate
     ? 'Enter a budget to see your reach.'
-    : fullyFunded
-      ? 'Fully funds the build — materials and labour covered.'
-      : estimate.reachableStageId
-        ? `Reaches ${STAGE_SHORT_LABELS[estimate.reachableStageId]} on a standard 3-bed build.`
-        : 'Covers part of the foundation stage.';
+    : estimate.funding === 'quotes'
+      ? `Priced subtotal $${Math.round(estimate.estimatedTotalUsd).toLocaleString('en-US')}. Add from your quote · ${estimate.quotes.join(', ')}`
+      : estimate.funding !== 'short'
+        ? fundingLabels[estimate.funding]
+        : estimate.reachableStageId
+          ? `Reaches ${STAGE_SHORT_LABELS[estimate.reachableStageId]} on a standard 3-bed build.`
+          : 'Covers part of the foundation stage.';
 
   const handleInput = (raw: string) => {
     takeOver();
@@ -292,7 +293,7 @@ export default function HeroBudgetWidget() {
               backgroundSize: '16px 16px',
             }}
           >
-            <BuildingHouse coverage={coverage} complete={fullyFunded} />
+            <BuildingHouse coverage={coverage} complete={moveInCovered} />
           </div>
 
           <label className="block">
@@ -343,8 +344,7 @@ export default function HeroBudgetWidget() {
         {/* Stage coverage bars: shown on phones too, where most people use the budget check. */}
         <div className="flex flex-1 flex-col justify-center gap-1.5 min-h-0">
           {(estimate?.rows ?? []).map((row, index) => {
-            const later = row.stageCostUsd === 0;
-            const pct = later ? 0 : displayCoverage(row.coveragePercent);
+            const pct = displayCoverage(coverage[row.id]);
             return (
               <div key={row.id} className="flex items-center gap-2.5">
                 <span className="w-[92px] md:w-[104px] flex-shrink-0 text-xs font-semibold text-[var(--color-text-secondary)] truncate">
@@ -357,8 +357,8 @@ export default function HeroBudgetWidget() {
                     style={{ width: `${pct}%`, transitionDelay: `${index * 70}ms` }}
                   />
                 </div>
-                <span className={`w-10 flex-shrink-0 text-right text-xs font-bold tabular-nums ${pct > 0 ? 'text-[var(--color-text)]' : 'text-[var(--color-text-secondary)]'}`}>
-                  {later ? 'Later' : `${pct}%`}
+                <span className={`w-12 flex-shrink-0 text-right text-xs font-bold tabular-nums ${pct > 0 ? 'text-[var(--color-text)]' : 'text-[var(--color-text-secondary)]'}`}>
+                  {row.deferred ? 'Later' : row.quotesPending ? 'Pending' : `${pct}%`}
                 </span>
               </div>
             );
@@ -374,12 +374,12 @@ export default function HeroBudgetWidget() {
         {/* Verdict + CTA */}
         <div className="bg-[var(--color-primary)] rounded-lg px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
-            {fullyFunded && (
+            {moveInCovered && (
               <CheckCircle size={16} weight="fill" className="text-[var(--color-success)] flex-shrink-0" aria-hidden="true" />
             )}
             <p
               // A new key when the reached stage changes replays the pop.
-              key={fullyFunded ? 'full' : estimate?.reachableStageId ?? 'none'}
+              key={moveInCovered ? 'full' : estimate?.reachableStageId ?? 'none'}
               className="hero-verdict text-sm font-semibold text-[var(--color-on-navy)] leading-snug"
               aria-live="polite"
               aria-atomic="true"

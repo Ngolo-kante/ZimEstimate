@@ -1,9 +1,9 @@
 import { generateBOQFromBasics, laborQuantitiesFor } from '@/lib/calculations';
 import { ADD_LATER_ITEMS, type AddLaterId } from './addLater';
 import type { RoofCovering, RoofShape } from '@/lib/calculations/roofingOptions';
-import { LABOR_SUBSTAGES, formatLaborRate, isLaborCategory, laborLines, laborRateFor, stageOfLaborCategory, type LaborRates, type LaborSubstageId } from '@/lib/calculations/laborSubstages';
+import { LABOR_SUBSTAGES, formatLaborRate, isLaborCategory, laborLines, laborRateFor, laborSubstageFor, type LaborRates, type LaborSubstageId } from '@/lib/calculations/laborSubstages';
 import type { LocationType } from '@/lib/calculations/assumptions';
-import type { BrickType, CementType } from '@/lib/vision/types';
+import type { BrickType, CementType, GeneratedBOQItem } from '@/lib/vision/types';
 
 const STAGE_ORDER = [
   { id: 'substructure', label: 'Site Preparation & Foundation' },
@@ -25,14 +25,6 @@ export type StageId = (typeof STAGE_ORDER)[number]['id'];
  */
 export type StageStatus = 'build' | 'built' | 'skip';
 export const STAGE_IDS: StageId[] = STAGE_ORDER.map((stage) => stage.id);
-
-const STAGE_WEIGHT_FALLBACK: Record<StageId, number> = {
-  substructure: 0.22,
-  superstructure: 0.30,
-  roofing: 0.20,
-  finishing: 0.20,
-  exterior: 0.08,
-};
 
 export type StageReachInput = {
   budgetUsd: number;
@@ -63,6 +55,10 @@ export type StageReachRow = {
   label: string;
   /** What the stage is made of, where it has distinct parts (the interior's plumbing and electrical). */
   parts?: Array<{ label: string; usd: number }>;
+  deferred: boolean;
+  /** This or an earlier selected stage still needs a quote. */
+  quotesPending: boolean;
+  quotes: string[];
   stageCostUsd: number;
   cumulativeCostUsd: number;
   affordable: boolean;
@@ -71,7 +67,10 @@ export type StageReachRow = {
 };
 
 export type StageReachResult = {
+  /** Coverage is of this priced subtotal only while quotes are outstanding. */
   estimatedTotalUsd: number;
+  quotes: string[];
+  funding: 'quotes' | 'deferred' | 'short' | 'materials' | 'selected' | 'move-in' | 'full';
   /** The materials and labour inside estimatedTotalUsd. */
   materialsUsd: number;
   laborUsd: number;
@@ -83,7 +82,7 @@ export type StageReachResult = {
   /** Labour by trade, for explaining the labour figure: its rate as people read it ("$7.40/m² of floor"), cost and cost per m² of floor. */
   laborByTrade: Array<{ id: LaborSubstageId; label: string; rate: number; rateLabel: string; usd: number; perM2: number }>;
   /** Parts people often add after moving in, each with its cost (labour included) and whether it is counted. */
-  addLater: Array<{ id: AddLaterId; label: string; why: string; usd: number; included: boolean }>;
+  addLater: Array<{ id: AddLaterId; label: string; why: string; usd: number; included: boolean; quotes: string[] }>;
   /** What the unticked "add later" items would add to the total. */
   addLaterUsd: number;
 };
@@ -106,6 +105,62 @@ function clampPositive(value: number, fallback: number): number {
 /** Rounding a partial stage up to 100% would hide a remaining shortfall. */
 export function displayCoverage(percent: number): number {
   return percent >= 100 ? 100 : Math.max(0, Math.min(99, Math.round(percent)));
+}
+
+export const fundingLabels = {
+  quotes: 'Quotes needed',
+  deferred: 'All items deferred',
+  short: 'Partial coverage',
+  materials: 'Selected materials covered',
+  selected: 'Selected work covered',
+  'move-in': 'Move-in costs covered',
+  full: 'Full build covered',
+} satisfies Record<StageReachResult['funding'], string>;
+
+function money(value: number) {
+  return Math.round(value * 100) / 100;
+}
+
+export function isPricedLine(line: { unitPriceUsd: number; totalUsd: number }) {
+  return Number.isFinite(line.unitPriceUsd) && line.unitPriceUsd > 0 &&
+    Number.isFinite(line.totalUsd) && line.totalUsd > 0;
+}
+
+// Allocate extras out of the generated lines. Only a shared trade needs
+// splitting (e.g. a bath gets its share of the plumbing allowance).
+function splitExtras(
+  materials: GeneratedBOQItem[],
+  trades: Map<string, GeneratedBOQItem>,
+  floorAreaM2: number,
+  input: StageReachInput,
+) {
+  const deferredLabor = new Map<LaborSubstageId, number>();
+  const deferredMaterials = new Set<GeneratedBOQItem>();
+  const addLater: StageReachResult['addLater'] = [];
+  for (const entry of ADD_LATER_ITEMS) {
+    const items = materials.filter(entry.matches);
+    if (!items.length) continue;
+    const included = input.addLater?.includes(entry.id) ?? false;
+    if (!included) items.forEach(item => deferredMaterials.add(item));
+    const quotes = items.filter(item => !isPricedLine(item)).map(item => item.materialName);
+    let usd = items.filter(isPricedLine).reduce((sum, item) => sum + item.totalUsd, 0);
+    const shares = input.includeLabor
+      ? laborLines(items, laborQuantitiesFor(items, floorAreaM2), input.laborRates)
+      : [];
+    for (const share of shares) {
+      const line = trades.get(`labor-${share.id}`);
+      if (!line || !isPricedLine(line)) {
+        if (share.rate > 0) quotes.push(`Labour — ${share.label}`);
+        continue;
+      }
+      const shared = materials.some(item => !entry.matches(item) && laborSubstageFor(item) === share.id);
+      const amount = shared ? Math.min(line.totalUsd, share.usd) : line.totalUsd;
+      usd += amount;
+      if (!included) deferredLabor.set(share.id, (deferredLabor.get(share.id) ?? 0) + amount);
+    }
+    addLater.push({ id: entry.id, label: entry.label, why: entry.why, usd: money(usd), included, quotes });
+  }
+  return { addLater, deferredMaterials, deferredLabor };
 }
 
 export function estimateStageReach(input: StageReachInput): StageReachResult {
@@ -132,187 +187,109 @@ export function estimateStageReach(input: StageReachInput): StageReachResult {
     roofShape: input.roofShape,
   });
 
-  const stageCosts: Record<StageId, number> = {
-    substructure: 0,
-    superstructure: 0,
-    roofing: 0,
-    finishing: 0,
-    exterior: 0,
-  };
-
-  // Labour lines sit inside their stage (labor_<stage>); Plumbing &
-  // Electrical folds into the interior here, as its materials do.
-  const stageLabor: Record<StageId, number> = { substructure: 0, superstructure: 0, roofing: 0, finishing: 0, exterior: 0 };
-  const servicesCost = { materials: 0, labor: 0 };
-  const laborByTradeAll: StageReachResult['laborByTrade'] = [];
-  const laborStageOfTrade = new Map<LaborSubstageId, StageId>();
-  generatedItems.forEach((item) => {
-    if (isLaborCategory(item.category)) {
-      const laborStage = stageOfLaborCategory(item.category);
-      const isServices = laborStage === 'services';
-      const stage = (isServices ? 'finishing' : laborStage) as StageId | null;
-      if (!stage || !(stage in stageLabor)) return;
-      stageLabor[stage] += item.totalUsd || 0;
-      if (isServices) servicesCost.labor += item.totalUsd || 0;
-      const trade = LABOR_SUBSTAGES.find((entry) => `labor-${entry.id}` === item.materialId);
-      if (trade) {
-        const rate = laborRateFor(trade.id, input.laborRates);
-        laborByTradeAll.push({ id: trade.id, label: trade.label, rate, rateLabel: formatLaborRate(trade.id, rate), usd: item.totalUsd || 0, perM2: (item.totalUsd || 0) / floorAreaM2 });
-        laborStageOfTrade.set(trade.id, stage);
-      }
-      return;
-    }
-    const isServices = item.category === 'services';
-    const category = (isServices ? 'finishing' : item.category) as StageId;
-    if (category in stageCosts) {
-      stageCosts[category] += item.totalUsd || 0;
-      if (isServices) servicesCost.materials += item.totalUsd || 0;
-    }
-  });
-
-  const computedTotal = Object.values(stageCosts).reduce((sum, cost) => sum + cost, 0);
-  const missingStages = STAGE_ORDER.filter((stage) => stageCosts[stage.id] <= 0);
-  const missingWeight = missingStages.reduce((sum, stage) => sum + STAGE_WEIGHT_FALLBACK[stage.id], 0);
-
-  if (computedTotal > 0 && missingWeight > 0 && missingWeight < 1) {
-    const impliedTotal = computedTotal / (1 - missingWeight);
-    missingStages.forEach((stage) => {
-      stageCosts[stage.id] = impliedTotal * STAGE_WEIGHT_FALLBACK[stage.id];
-    });
-  }
-
-  if (stageCosts.exterior <= 0) {
-    stageCosts.exterior = Math.max(computedTotal * 0.08, floorAreaM2 * 18);
-  }
-
   const statusOf = (id: StageId): StageStatus => input.stageStatus?.[id] ?? 'build';
-
-  // "Add later" items: each with its own labour (the boundary wall's, a share
-  // of plumbing for the bath), so ticking one puts back exactly what leaving
-  // it out took away. Items in a stage already built or left for later are
-  // not offered.
-  const ticked = new Set(input.addLater ?? []);
-  const addLaterAll = ADD_LATER_ITEMS.flatMap((entry) => {
-    const materials = generatedItems.filter((item) => !isLaborCategory(item.category) && entry.matches(item));
-    if (materials.length === 0) return [];
-    const isServices = materials[0].category === 'services';
-    const stage = (isServices ? 'finishing' : materials[0].category) as StageId;
-    if (!(stage in stageCosts) || statusOf(stage) !== 'build') return [];
-    const materialsUsd = materials.reduce((sum, item) => sum + (item.totalUsd || 0), 0);
-    const labor = input.includeLabor ? laborLines(materials, laborQuantitiesFor(materials, floorAreaM2), input.laborRates) : [];
-    const laborUsd = labor.reduce((sum, line) => sum + line.usd, 0);
-    return [{ entry, stage, isServices, materialsUsd, labor, laborUsd, included: ticked.has(entry.id) }];
-  });
-  for (const item of addLaterAll) {
-    if (item.included) continue;
-    stageCosts[item.stage] = Math.max(0, stageCosts[item.stage] - item.materialsUsd);
-    stageLabor[item.stage] = Math.max(0, stageLabor[item.stage] - item.laborUsd);
-    if (item.isServices) {
-      servicesCost.materials = Math.max(0, servicesCost.materials - item.materialsUsd);
-      servicesCost.labor = Math.max(0, servicesCost.labor - item.laborUsd);
-    }
-    for (const line of item.labor) {
-      const trade = laborByTradeAll.find((entry) => entry.id === line.id);
-      if (trade) {
-        trade.usd = Math.max(0, trade.usd - line.usd);
-        trade.perM2 = trade.usd / floorAreaM2;
-      }
-    }
-  }
-  // Pennies left by rounding are not a stage still to build.
-  for (const stage of STAGE_ORDER) {
-    if (stageCosts[stage.id] < 0.5) stageCosts[stage.id] = 0;
-    if (stageLabor[stage.id] < 0.5) stageLabor[stage.id] = 0;
-  }
-  const addLater = addLaterAll.map((item) => ({
-    id: item.entry.id, label: item.entry.label, why: item.entry.why,
-    usd: item.materialsUsd + item.laborUsd, included: item.included,
-  }));
-  const addLaterUsd = addLater.filter((item) => !item.included).reduce((sum, item) => sum + item.usd, 0);
-
+  const materials = generatedItems.filter(item => !isLaborCategory(item.category) && item.quantity > 0);
+  const trades = new Map(generatedItems.filter(item => isLaborCategory(item.category)).map(item => [item.materialId, item]));
+  const selectedMaterials = materials.filter(item =>
+    statusOf(item.category === 'services' ? 'finishing' : item.category as StageId) === 'build'
+  );
+  const { addLater, deferredMaterials, deferredLabor } = splitExtras(selectedMaterials, trades, floorAreaM2, input);
+  const laborByTrade: StageReachResult['laborByTrade'] = [];
   let materialsUsd = 0;
   let laborUsd = 0;
-  for (const stage of STAGE_ORDER) {
-    const counts = statusOf(stage.id) === 'build';
-    if (counts) materialsUsd += stageCosts[stage.id];
-    if (input.includeLabor) {
-      // A stage filled in from the fallback weights has no lines to price by
-      // trade, so it takes the general 35% rule of thumb.
-      const labor = stageLabor[stage.id] > 0 ? stageLabor[stage.id] : stageCosts[stage.id] * 0.35;
-      stageCosts[stage.id] += labor;
-      if (counts) laborUsd += labor;
-    }
-  }
-
-  const estimatedTotalUsd = materialsUsd + laborUsd;
-  // A selected stage may cost zero when every line is left for later.
-  const coveragePercent = estimatedTotalUsd === 0
-    ? 100
-    : Math.min(100, (budgetUsd / estimatedTotalUsd) * 100);
-
-  // The interior's plumbing and electrical, shown as a line inside it.
-  const servicesUsd = servicesCost.materials + (input.includeLabor ? servicesCost.labor : 0);
-  const partsOf = (id: StageId): { parts?: StageReachRow['parts'] } =>
-    id === 'finishing' && servicesUsd > 0
-      ? { parts: [{ label: 'Finishes', usd: stageCosts.finishing - servicesUsd }, { label: 'Plumbing & electrical', usd: servicesUsd }] }
-      : {};
-
-  const laborByTrade = input.includeLabor
-    ? laborByTradeAll.filter((trade) => statusOf(laborStageOfTrade.get(trade.id)!) === 'build' && trade.usd > 0)
-    : [];
-
   let cumulative = 0;
-  let reachableStageId: StageId | null = null;
+  let quotesPending = false;
 
-  const rows: StageReachRow[] = STAGE_ORDER.map((stage) => {
-    const stageCostUsd = stageCosts[stage.id];
-    const status = statusOf(stage.id);
-    if (status !== 'build') {
-      // Shown with its cost, but the money is not spent on it.
-      return {
-        id: stage.id,
-        label: stage.label,
-        ...partsOf(stage.id),
-        stageCostUsd,
-        cumulativeCostUsd: cumulative,
-        affordable: status === 'built',
-        coveragePercent: status === 'built' ? 100 : 0,
-        status,
-      };
+  const rows = STAGE_ORDER.map(({ id, label }): StageReachRow => {
+    const status = statusOf(id);
+    const counts = status === 'build';
+    const belongs = (category: string) => category === id || (id === 'finishing' && category === 'services');
+    const stageMaterials = materials.filter(item => belongs(item.category));
+    const current = stageMaterials.filter(item => !deferredMaterials.has(item));
+    const quotes = new Set<string>();
+    let materialCost = 0;
+    let laborCost = 0;
+    let services = 0;
+    for (const item of current) {
+      if (!isPricedLine(item)) {
+        if (counts) quotes.add(item.materialName);
+        continue;
+      }
+      materialCost += item.totalUsd;
+      if (item.category === 'services') services += item.totalUsd;
     }
-    const start = cumulative;
-    cumulative += stageCostUsd;
-    const affordable = budgetUsd >= cumulative;
-    if (affordable) reachableStageId = stage.id;
-    // A stage with nothing left in it (all of it ticked "add later") is done.
-    const coveragePercentForStage = stageCostUsd > 0
-      ? Math.min(100, Math.max(0, ((budgetUsd - start) / stageCostUsd) * 100))
-      : 100;
 
+    if (input.includeLabor) {
+      for (const trade of LABOR_SUBSTAGES.filter(trade => belongs(trade.stage))) {
+        const line = trades.get(`labor-${trade.id}`);
+        const rate = laborRateFor(trade.id, input.laborRates);
+        const needed = current.some(item => laborSubstageFor(item) === trade.id);
+        if (!needed && stageMaterials.some(item => laborSubstageFor(item) === trade.id)) continue;
+        if (!line || !isPricedLine(line)) {
+          if (counts && rate > 0 && (line || needed)) quotes.add(line?.materialName ?? `Labour — ${trade.label}`);
+          continue;
+        }
+        const usd = money(Math.max(0, line.totalUsd - (deferredLabor.get(trade.id) ?? 0)));
+        laborCost += usd;
+        if (trade.stage === 'services') services += usd;
+        if (counts && usd > 0) {
+          laborByTrade.push({ id: trade.id, label: trade.label, rate, rateLabel: formatLaborRate(trade.id, rate), usd, perM2: usd / floorAreaM2 });
+        }
+      }
+    }
+
+    const stageCostUsd = money(materialCost + laborCost);
+    const deferred = counts && stageMaterials.length > 0 && current.length === 0 && !quotes.size && stageCostUsd === 0;
+    if (counts && !stageMaterials.length && !quotes.size) quotes.add(label);
+    const start = cumulative;
+    if (counts) {
+      materialsUsd = money(materialsUsd + materialCost);
+      laborUsd = money(laborUsd + laborCost);
+      cumulative = money(cumulative + stageCostUsd);
+      quotesPending ||= quotes.size > 0;
+    }
+    // A quote leaves the cost of reaching this and subsequent stages unknown.
+    const affordable = status === 'built' || (counts && !quotesPending && budgetUsd >= cumulative);
+    const coveragePercent = status === 'built' || deferred ? 100
+      : !counts || !stageCostUsd ? 0
+      : budgetUsd >= cumulative ? 100
+      : Math.max(0, (budgetUsd - start) / stageCostUsd * 100);
     return {
-      id: stage.id,
-      label: stage.label,
-      ...partsOf(stage.id),
-      stageCostUsd,
-      cumulativeCostUsd: cumulative,
-      affordable,
-      coveragePercent: coveragePercentForStage,
-      status,
+      id, label, status, deferred, quotesPending: counts && quotesPending, quotes: [...quotes],
+      stageCostUsd, cumulativeCostUsd: cumulative, affordable, coveragePercent,
+      ...(services > 0 ? { parts: [
+        { label: 'Finishes', usd: money(stageCostUsd - services) },
+        { label: 'Plumbing & electrical', usd: money(services) },
+      ] } : {}),
     };
   });
 
-  const reachableStageLabel = reachableStageId
-    ? STAGE_ORDER.find((stage) => stage.id === reachableStageId)?.label ?? 'No stage completed'
-    : 'No stage completed';
+  const deferred = addLater.filter(item => !item.included);
+  const addLaterUsd = money(deferred.reduce((sum, item) => sum + item.usd, 0));
+  const quotes = [...new Set(rows.flatMap(row => row.quotes))];
+  const estimatedTotalUsd = cumulative;
+  const coveragePercent = estimatedTotalUsd > 0
+    ? Math.min(100, (budgetUsd / estimatedTotalUsd) * 100)
+    : quotes.length ? 0 : 100;
+  const funding = quotes.length ? 'quotes'
+    : !estimatedTotalUsd ? 'deferred'
+    : budgetUsd < estimatedTotalUsd ? 'short'
+    : !input.includeLabor ? 'materials'
+    : rows.some(row => row.status !== 'build') ? 'selected'
+    : deferred.length ? 'move-in' : 'full';
+
+  const reached = rows.findLast(row => row.status === 'build' && row.affordable && row.stageCostUsd > 0);
 
   return {
     estimatedTotalUsd,
+    quotes,
+    funding,
     materialsUsd,
     laborUsd,
     budgetUsd,
     coveragePercent,
-    reachableStageId,
-    reachableStageLabel,
+    reachableStageId: reached?.id ?? null,
+    reachableStageLabel: reached?.label ?? 'No stage completed',
     rows,
     laborByTrade,
     addLater,

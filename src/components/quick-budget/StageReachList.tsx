@@ -15,7 +15,7 @@
 
 import { useState } from 'react';
 import { CaretDown, CheckCircle, Circle, CircleHalf } from '@phosphor-icons/react';
-import { displayCoverage, type StageId, type StageReachRow, type StageStatus } from '@/lib/estimators/stageBudgetEstimator';
+import { displayCoverage, isPricedLine, type StageId, type StageReachRow, type StageStatus } from '@/lib/estimators/stageBudgetEstimator';
 
 const STATUS_OPTIONS: { value: StageStatus; label: string }[] = [
   { value: 'build', label: 'To build' },
@@ -28,6 +28,7 @@ export interface StageLine {
   materialName: string;
   quantity: number;
   unit: string;
+  unitPriceUsd: number;
   totalUsd: number;
 }
 
@@ -52,14 +53,14 @@ function unitLabel(unit: string, quantity: number): string {
   return /(bag|cube|roll|sheet|length|litre|trip|day|lot)$/i.test(base) ? `${base}s` : base;
 }
 
-export default function StageReachList({ rows, lines, onStatusChange }: {
+export default function StageReachList({ rows, lines, reachableStageId, onStatusChange }: {
+  reachableStageId: StageId | null;
   rows: StageReachRow[];
   lines: StageLine[];
   /** Omit to show the list without the choices (e.g. a shared, read-only view). */
   onStatusChange?: (id: StageId, status: StageStatus) => void;
 }) {
-  const firstShort = rows.find((row) => row.status === 'build' && !row.affordable)?.id ?? null;
-  const lastCovered = rows.filter(row => row.status === 'build' && row.affordable && row.stageCostUsd > 0).at(-1);
+  const firstShort = rows.find((row) => row.status === 'build' && !row.deferred && !row.affordable)?.id ?? null;
   const buildCount = rows.filter((row) => row.status === 'build').length;
   const [open, setOpen] = useState<Set<string>>(() => new Set(firstShort ? [firstShort] : []));
 
@@ -73,13 +74,16 @@ export default function StageReachList({ rows, lines, onStatusChange }: {
   return (
     <ol className="stages">
       {rows.map((row) => {
-        const leftToAddLater = row.status === 'build' && row.stageCostUsd === 0;
+        const leftToAddLater = row.deferred;
         const pct = displayCoverage(row.coveragePercent);
         // An emptied stage has nothing to cover, so it gets no coverage badge.
-        const state = row.status === 'built' ? 'built' : row.status === 'skip' || leftToAddLater ? 'later' : row.affordable ? 'covered' : pct > 0 ? 'partial' : 'short';
+        const state = row.status === 'built' ? 'built'
+          : row.status === 'skip' || leftToAddLater ? 'later'
+          : row.quotesPending ? 'pending'
+          : row.affordable ? 'covered' : pct > 0 ? 'partial' : 'short';
         const stageLines = lines
           // The interior row carries the plumbing and electrical lines too.
-          .filter((line) => (line.category === row.id || (row.id === 'finishing' && line.category === 'services')) && line.totalUsd > 0)
+          .filter((line) => (line.category === row.id || (row.id === 'finishing' && line.category === 'services')) && isPricedLine(line))
           .sort((a, b) => b.totalUsd - a.totalUsd);
         const isOpen = open.has(row.id);
         const panelId = `stage-panel-${row.id}`;
@@ -91,17 +95,25 @@ export default function StageReachList({ rows, lines, onStatusChange }: {
                 {state === 'covered' || state === 'built' ? <CheckCircle size={20} weight="fill" /> : state === 'partial' ? <CircleHalf size={20} weight="fill" /> : <Circle size={20} />}
               </span>
               <span className="copy">
-                <span className="name">{row.label}{firstShort && row === lastCovered && ' · Funded through here'}</span>
+                <span className="name">{row.label}{row.id === reachableStageId && ' · Funded through here'}</span>
                 <span className="summary">{STAGE_SUMMARY[row.id] ?? ''}</span>
               </span>
               <span className="figures">
-                <span className={`cost${leftToAddLater ? ' deferred-cost' : ''}`}>{leftToAddLater ? 'Left to add later' : usd(row.stageCostUsd)}</span>
+                <span className={`cost${leftToAddLater ? ' deferred-cost' : ''}`}>{leftToAddLater ? 'Left to add later' : row.quotes.length && !row.stageCostUsd ? '—' : usd(row.stageCostUsd)}</span>
                 {!leftToAddLater && <span className={`pill ${state}`}>
-                  {state === 'built' ? 'Already built' : state === 'later' ? 'Not now' : state === 'covered' ? 'Covered' : state === 'partial' ? `${pct}% covered` : 'Not covered'}
+                  {state === 'pending' ? (row.quotes.length ? 'Quote needed' : 'Awaiting quotes')
+                    : state === 'built' ? 'Already built' : state === 'later' ? 'Not now' : state === 'covered' ? 'Covered' : state === 'partial' ? `${pct}% covered` : 'Not covered'}
                 </span>}
               </span>
               <CaretDown size={16} weight="bold" className={`caret ${isOpen ? 'up' : ''}`} aria-hidden="true" />
             </button>
+
+            {row.quotes.length > 0 && (
+              <p className="quote">
+                {row.stageCostUsd > 0 && <>Priced subtotal {usd(row.stageCostUsd)}. </>}
+                <strong>Add from your quote</strong> · {row.quotes.join(', ')}
+              </p>
+            )}
 
             {state === 'partial' && (
               <div className="track" aria-hidden="true"><span style={{ width: `${pct}%` }} /></div>
@@ -142,7 +154,7 @@ export default function StageReachList({ rows, lines, onStatusChange }: {
               <div className="panel" id={panelId}>
                 <p className="panel-summary">{STAGE_SUMMARY[row.id] ?? ''}</p>
                 {stageLines.length === 0 ? (
-                  <p className="muted">No materials in this stage for this estimate.</p>
+                  <p className="muted">No priced materials in this stage.</p>
                 ) : (
                   <>
                     <ul>
@@ -205,7 +217,9 @@ export default function StageReachList({ rows, lines, onStatusChange }: {
         .cost { font-size: 0.95rem; font-weight: 800; color: var(--color-heading); font-variant-numeric: tabular-nums; }
         .cost, .price, .parts strong { white-space: nowrap; }
         .cost.deferred-cost { color: var(--color-text-secondary); font-size: 0.75rem; font-weight: 500; }
-        .pill { font-size: 0.68rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+        .quote { margin: 0 12px 12px; font-size: 0.875rem; overflow-wrap: anywhere; }
+        .pill.pending { color: var(--color-admin-badge-ink); background: var(--color-budget-warning-wash); }
+        .pill { font-size: 0.75rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
         .pill.covered { color: var(--color-success-fg); background: var(--color-verified-bg); }
         .pill.partial { color: var(--color-admin-badge-ink); background: var(--color-budget-warning-wash); }
         .pill.short { color: var(--color-text-secondary); background: var(--color-surface-quiet); }
@@ -218,8 +232,8 @@ export default function StageReachList({ rows, lines, onStatusChange }: {
         .pill.later { color: var(--color-text-secondary); background: var(--color-surface-quiet); }
         .status { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 12px 50px; }
         .status button {
-          min-height: 32px; padding: 4px 10px; border: 1px solid var(--color-divider); border-radius: 999px; background: var(--color-surface-raised);
-          font: inherit; font-size: 0.74rem; font-weight: 600; color: var(--color-detail); cursor: pointer;
+          min-height: 44px; padding: 4px 10px; border: 1px solid var(--color-divider); border-radius: 999px; background: var(--color-surface-raised);
+          font: inherit; font-size: 0.75rem; font-weight: 600; color: var(--color-detail); cursor: pointer;
         }
         .status button.on { border-color: var(--color-focus-ring); background: var(--color-info-bg); color: var(--color-budget-selected-text); }
         .status button:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -237,7 +251,9 @@ export default function StageReachList({ rows, lines, onStatusChange }: {
         .price { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
         .muted { margin: 8px 0 0; font-size: 0.76rem; color: var(--color-text-muted); }
         @media (max-width: 520px) {
-          .head { gap: 10px; padding: 12px; }
+          .head { gap: 8px; padding: 12px; }
+          .status { padding: 0 12px 12px; }
+          .name { overflow-wrap: anywhere; }
           .track { margin-left: 44px; margin-right: 12px; }
           .panel { padding: 0 12px 12px 44px; }
           .panel li { grid-template-columns: minmax(0, 1fr) auto; }

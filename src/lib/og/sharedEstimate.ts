@@ -7,7 +7,7 @@ import { decodeBoreholeExplorerState } from '@/lib/quick-projects/borehole/explo
 import { fitBoreholeToBudget, getCasingLabel, type PumpType } from '@/lib/quick-projects/borehole/pricing';
 import { LOCATION_DEFAULTS, boreholeAreaType } from '@/lib/quick-projects/borehole/catalog';
 import { addLaterFromParam } from '@/lib/estimators/addLater';
-import { displayCoverage, estimateStageReach, stageStatusFromParams } from '@/lib/estimators/stageBudgetEstimator';
+import { displayCoverage, estimateStageReach, fundingLabels, stageStatusFromParams } from '@/lib/estimators/stageBudgetEstimator';
 import {
   HOUSE_DEFAULTS,
   HOUSE_LOCATIONS,
@@ -160,40 +160,56 @@ function summariseHouse(params: URLSearchParams): SharedEstimateSummary | null {
   });
   const coverage = displayCoverage(result.coveragePercent);
   const stages = result.rows.filter(row => row.status === 'build');
-  if (stages.length !== result.rows.length || params.get('labour') === '0') {
-    const scope = stages.filter(row => row.stageCostUsd > 0).map(row => row.label).join(', ');
-    const reach = result.reachableStageId && result.estimatedTotalUsd > 0
-      ? `Reaches: ${result.reachableStageLabel}`
-      : scope || 'No work priced now';
-    const basis = params.get('labour') === '0' ? 'Materials only' : 'Materials and labour';
-    const amount = result.estimatedTotalUsd > 0
-      ? `${coverage}% of ${usd(result.estimatedTotalUsd)} for selected work`
-      : 'All remaining items deferred';
+  const materialsOnly = params.get('labour') === '0';
+  const selected = stages.length !== result.rows.length || materialsOnly;
+  const total = usd(result.estimatedTotalUsd);
+  const place = HOUSE_LOCATION_LABELS[location];
+  const headline = selected
+    ? `${usd(budget)} budget for a ${area}\u00a0m² house`
+    : `How far ${usd(budget)} goes on a ${area}\u00a0m² house`;
+  const reach = result.reachableStageId ? `Reaches: ${result.reachableStageLabel}` : null;
+  const basis = materialsOnly ? 'Materials only' : 'Materials and labour';
+
+  if (result.funding === 'quotes') {
+    const subtotal = `Priced subtotal ${total}`;
+    const amount = result.estimatedTotalUsd ? `${coverage}% of priced work` : 'No priced work';
+    // Keep the image short. The description and estimate list every quote.
+    const [first, ...more] = result.quotes;
+    const quote = first.length > 30 ? first.slice(0, 29) + '…' : first;
     return {
       kicker: 'HOUSE BUILD',
-      headline: `${usd(budget)} budget for a ${area} m² house`,
-      lines: [reach, amount],
+      headline,
+      lines: [reach ?? basis, `${subtotal} · ${amount}`, `Add from your quote · ${quote}${more.length ? ` + ${more.length} more` : ''}`],
+      description: `${basis}. ${subtotal} · ${amount}. Add from your quote · ${result.quotes.join(', ')}.`,
+    };
+  }
+
+  if (selected) {
+    const scope = stages.filter(row => row.stageCostUsd > 0).map(row => row.label).join(', ');
+    const amount = result.funding === 'deferred'
+      ? 'All remaining items deferred'
+      : `${coverage}% of ${total} for selected work`;
+    return {
+      kicker: 'HOUSE BUILD',
+      headline,
+      lines: [reach ?? (scope || 'No work priced now'), materialsOnly ? `Materials only · ${amount}` : amount],
       description: scope ? `${basis} · ${scope}. ${amount}.` : amount,
     };
   }
 
+  const amount = result.funding === 'full'
+    ? `Covers the full build · ${total}`
+    : result.funding === 'move-in'
+      ? `${fundingLabels['move-in']} · ${total}`
+      : `${coverage}% of an estimated ${total} ${result.addLater.some(item => !item.included) ? 'to move in' : 'for the full build'}`;
+  const progress = reach ?? 'Not yet enough for the foundation';
   return {
     kicker: 'HOUSE BUILD',
-    // A non-breaking space keeps "120 m²" together when the headline wraps.
-    headline: `How far ${usd(budget)} goes on a ${area}\u00a0m² house`,
-    lines: [
-      result.reachableStageId ? `Reaches: ${result.reachableStageLabel}` : 'Not yet enough for the foundation',
-      // "100% of an estimated $17,187 build" beside a $25,000 budget reads as
-      // a mistake; when it covers everything, say that.
-      coverage >= 100
-        ? `Covers the full build — estimated ${usd(result.estimatedTotalUsd)} to move in · ${HOUSE_LOCATION_LABELS[location]}`
-        : `${coverage}% of an estimated ${usd(result.estimatedTotalUsd)} to move in · ${HOUSE_LOCATION_LABELS[location]}`,
-    ],
-    description: result.reachableStageId
-      ? coverage >= 100
-        ? `${usd(budget)} covers the whole of a ${area} m² ${HOUSE_LOCATION_LABELS[location].toLowerCase()} house, estimated at ${usd(result.estimatedTotalUsd)} to move in. Open it and change anything.`
-        : `${usd(budget)} covers about ${coverage}% of a ${area} m² ${HOUSE_LOCATION_LABELS[location].toLowerCase()} house — through ${result.reachableStageLabel.toLowerCase()}. Open it and change anything.`
-      : `${usd(budget)} is about ${coverage}% of what a ${area} m² house costs to move in — not yet enough for the foundation. Open it to see what it takes.`,
+    headline,
+    lines: [progress, `${amount} · ${place}`],
+    description: result.funding === 'full'
+      ? `${usd(budget)} covers the full build at an estimated ${total} to move in with all listed extras.`
+      : `${amount} · ${place}. ${progress}. Open it and change anything.`,
   };
 }
 

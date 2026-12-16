@@ -1,6 +1,6 @@
-import { generateBOQFromBasics } from '@/lib/calculations';
 import { HOUSE_PROFILES } from './houseBudgetOptions';
-import { describe, expect, it } from 'vitest';
+import * as calculations from '@/lib/calculations';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ADD_LATER_IDS } from './addLater';
 import { estimateStageReach, stageStatusFromParams, stageStatusToParams, typicalRoomCount } from './stageBudgetEstimator';
 
@@ -37,14 +37,15 @@ describe('estimateStageReach', () => {
     expect(result.coveragePercent).toBeGreaterThanOrEqual(0);
   });
 
-  it('can reach final stage when budget is high', () => {
+  it('stops at the last funded stage with a positive cost', () => {
     const result = estimateStageReach({
       budgetUsd: 1_000_000,
       floorAreaM2: 120,
     });
 
-    expect(result.reachableStageId).toBe('exterior');
-    expect(result.reachableStageLabel).toBe('External Work');
+    expect(result.reachableStageId).toBe('finishing');
+    expect(result.reachableStageLabel).toBe('Interior & Finishing');
+    expect(result.funding).toBe('materials');
     expect(result.coveragePercent).toBe(100);
     expect(result.rows.every((row) => row.affordable)).toBe(true);
   });
@@ -57,6 +58,111 @@ describe('estimateStageReach', () => {
 
     expect(result.estimatedTotalUsd).toBeGreaterThan(0);
     expect(result.rows).toHaveLength(5);
+  });
+});
+
+describe('funding from generated lines', () => {
+  const input = { budgetUsd: 1_000_000, floorAreaM2: 120, includeLabor: true, addLater: ADD_LATER_IDS };
+  const lines = calculations.generateBOQFromBasics({
+    floorArea: 120, roomCount: typicalRoomCount(120), wallHeight: 2.7, brickTypes: ['common'],
+    cementTypes: ['cement_325'], scope: 'full_house', includeLabor: true,
+  });
+  const sum = (items: typeof lines) => items.reduce((total, item) => total + item.totalUsd, 0);
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('requires a named quote for a missing material rate and stops reach before that stage', () => {
+    const roof = lines.find(item => item.category === 'roofing')!;
+    const generated = lines.map(item => item === roof ? { ...item, unitPriceUsd: 0, totalUsd: 0 } : item);
+    vi.spyOn(calculations, 'generateBOQFromBasics').mockReturnValue(generated);
+    const result = estimateStageReach(input);
+    expect(result.estimatedTotalUsd).toBeCloseTo(sum(generated), 2);
+    expect(result).toMatchObject({ funding: 'quotes', quotes: [roof.materialName], reachableStageId: 'superstructure' });
+    expect(result.rows[2]).toMatchObject({ quotes: [roof.materialName], affordable: false, deferred: false });
+    expect(result.rows[3].affordable).toBe(false);
+    for (const roofing of ['skip', 'built'] as const) {
+      expect(estimateStageReach({ ...input, stageStatus: { roofing } })).toMatchObject({ quotes: [], funding: 'selected' });
+    }
+  });
+
+  it('does not backfill an absent stage or call it deferred', () => {
+    const generated = lines.filter(item => !item.category.endsWith('exterior'));
+    vi.spyOn(calculations, 'generateBOQFromBasics').mockReturnValue(generated);
+    const result = estimateStageReach(input);
+    expect(result.estimatedTotalUsd).toBeCloseTo(sum(generated), 2);
+    expect(result.rows.at(-1)).toMatchObject({
+      stageCostUsd: 0, coveragePercent: 0, affordable: false, deferred: false, quotes: ['External Work'],
+    });
+    expect(result.funding).toBe('quotes');
+    expect(result.reachableStageId).toBe('finishing');
+  });
+
+  it('has no funded work when the only selected stage has no priced lines', () => {
+    vi.spyOn(calculations, 'generateBOQFromBasics').mockReturnValue([]);
+    const result = estimateStageReach({
+      ...input, stageStatus: { substructure: 'built', superstructure: 'built', finishing: 'skip', exterior: 'skip' },
+    });
+    expect(result).toMatchObject({
+      estimatedTotalUsd: 0, coveragePercent: 0, funding: 'quotes', quotes: ['Roofing'], reachableStageId: null,
+    });
+  });
+
+  it('uses no substitute percentage for absent or deliberately zero labour', () => {
+    const freeRoof = estimateStageReach({ ...input, laborRates: { roof_work: 0 } });
+    const generated = lines.filter(item => item.category !== 'labor_roofing');
+    vi.spyOn(calculations, 'generateBOQFromBasics').mockReturnValue(generated);
+    const result = estimateStageReach(input);
+    expect(result.estimatedTotalUsd).toBeCloseTo(sum(generated), 2);
+    expect(result.laborUsd).toBeCloseTo(sum(generated.filter(item => item.category.startsWith('labor_'))), 2);
+    expect(result.laborUsd).toBe(freeRoof.laborUsd);
+    expect(result.quotes).toEqual(['Labour — Roof carpentry & covering']);
+    expect(freeRoof.quotes).toEqual([]);
+  });
+
+  it('keeps a missing extra rate with the deferred item until it is included', () => {
+    const kitchen = lines.find(item => item.materialId === 'kitchen-units')!;
+    vi.spyOn(calculations, 'generateBOQFromBasics').mockReturnValue(lines.map(item =>
+      item === kitchen ? { ...item, unitPriceUsd: 0, totalUsd: 0 } : item));
+    const moveIn = estimateStageReach({ ...input, addLater: [] });
+    expect(moveIn).toMatchObject({ funding: 'move-in', quotes: [] });
+    expect(moveIn.addLater.find(item => item.id === 'kitchen')).toMatchObject({ usd: 0, quotes: [kitchen.materialName] });
+    expect(estimateStageReach(input)).toMatchObject({ funding: 'quotes', quotes: [kitchen.materialName] });
+  });
+
+  it('reconciles every combination of extras with the generated BOQ including trades', () => {
+    for (let mask = 0; mask < 2 ** ADD_LATER_IDS.length; mask++) {
+      const addLater = ADD_LATER_IDS.filter((_, index) => mask & (1 << index));
+      const result = estimateStageReach({ ...input, addLater });
+      expect(result.quotes).toEqual([]);
+      expect(result.estimatedTotalUsd + result.addLaterUsd).toBeCloseTo(sum(lines), 2);
+      expect(result.laborByTrade.reduce((total, trade) => total + trade.usd, 0)).toBeCloseTo(result.laborUsd, 2);
+    }
+  });
+
+  it('keeps an unpriced trade out of both the deferred amount and the selected cost', () => {
+    const generated = lines.map(item => item.materialId === 'labor-boundary_wall'
+      ? { ...item, unitPriceUsd: 0, totalUsd: 0 } : item);
+    vi.spyOn(calculations, 'generateBOQFromBasics').mockReturnValue(generated);
+    const deferred = estimateStageReach({ ...input, addLater: [] });
+    expect(deferred.quotes).toEqual([]);
+    expect(deferred.addLater.find(item => item.id === 'boundary')?.quotes).toEqual(['Labour — Boundary wall']);
+    expect(deferred.estimatedTotalUsd + deferred.addLaterUsd).toBeCloseTo(sum(generated), 2);
+    const included = estimateStageReach(input);
+    expect(included.quotes).toEqual(['Labour — Boundary wall']);
+    expect(included.estimatedTotalUsd).toBeCloseTo(sum(generated), 2);
+    expect(included.reachableStageId).toBe('finishing');
+  });
+
+  it('requires the exact price of every stage, labour and extra to fund a full build', () => {
+    const all = estimateStageReach(input);
+    expect(all.estimatedTotalUsd).toBeCloseTo(sum(lines), 2);
+    expect(all.funding).toBe('full');
+    expect(estimateStageReach({ ...input, budgetUsd: all.estimatedTotalUsd })).toMatchObject({
+      funding: 'full', reachableStageId: 'exterior',
+    });
+    expect(estimateStageReach({ ...input, budgetUsd: all.estimatedTotalUsd - 0.01 }).funding).toBe('short');
+    expect(estimateStageReach({ ...input, addLater: ['boundary', 'paving'] })).toMatchObject({
+      funding: 'move-in', reachableStageId: 'exterior',
+    });
   });
 });
 
@@ -114,6 +220,8 @@ describe('stages already built or left for later', () => {
     const deferred = estimateStageReach(options);
     expect(deferred.estimatedTotalUsd).toBe(0);
     expect(deferred.coveragePercent).toBe(100);
+    expect(deferred).toMatchObject({ funding: 'deferred', reachableStageId: null, quotes: [] });
+    expect(deferred.rows.at(-1)).toMatchObject({ deferred: true, coveragePercent: 100 });
     const restored = estimateStageReach({ ...options, addLater: ['boundary'] });
     expect(restored.estimatedTotalUsd).toBeGreaterThan(0);
     expect(restored.estimatedTotalUsd).toBeCloseTo(deferred.addLater.find(item => item.id === 'boundary')!.usd, 1);
@@ -122,11 +230,13 @@ describe('stages already built or left for later', () => {
   it('reports full coverage when the only stage left is affordable', () => {
     const result = estimateStageReach({
       ...base,
+      addLater: ['boundary', 'paving'],
       budgetUsd: 1_000_000,
       stageStatus: { substructure: 'built', superstructure: 'built', roofing: 'built', finishing: 'built' },
     });
     expect(result.coveragePercent).toBe(100);
     expect(result.reachableStageId).toBe('exterior');
+    expect(result.funding).toBe('selected');
   });
 });
 
@@ -210,7 +320,7 @@ describe('double-storey stage estimates', () => {
 
   it('passes storeys through and counts the slab and stair in Structural Walls & Frame', () => {
     const result = estimateStageReach(input);
-    const items = generateBOQFromBasics({
+    const items = calculations.generateBOQFromBasics({
       floorArea: input.floorAreaM2, roomCount: typicalRoomCount(input.floorAreaM2),
       storeys: 2, wallHeight: input.wallHeightM, brickTypes: input.brickTypes,
       cementTypes: input.cementTypes, locationType: input.locationType,
