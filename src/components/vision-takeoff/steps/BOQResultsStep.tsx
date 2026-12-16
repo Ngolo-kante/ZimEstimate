@@ -6,6 +6,9 @@ import { formatQuantity } from '@/lib/format';
 import { groupBoqByStage } from '@/lib/boqPresentation';
 import { Fragment, useState, useMemo, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/shadcn/dialog';
+import { Drawer, DrawerContent, DrawerTitle, DrawerDescription, DrawerScrollArea } from '@/components/shadcn/drawer';
+import { useOverlayFocus } from '@/components/ui/useOverlayFocus';
 import Card from '@/components/ui/Card';
 import SavingOverlay from '@/components/ui/SavingOverlay';
 import { useCurrency } from '@/components/ui/CurrencyToggle';
@@ -50,9 +53,23 @@ interface BOQResultsStepProps {
   onSaveFailure: (draft: PendingVisionSave) => void;
 }
 
+const fieldLabels = {
+  materialName: 'Material name',
+  quantity: 'Quantity',
+  unit: 'Unit',
+  unitPriceUsd: 'Unit price',
+};
+
+type EditField = keyof typeof fieldLabels;
+
+// A unit rate can include fractions of a cent even when it exceeds a dollar.
+const unitRate = new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 4,
+});
+
 interface EditingState {
   itemId: string | null;
-  field: 'materialName' | 'quantity' | 'unit' | 'unitPriceUsd' | null;
+  field: EditField | null;
   value: string;
 }
 
@@ -120,11 +137,19 @@ export default function BOQResultsStep({
   const totalUsd = formatPrice(totals.usd);
   const geotechDocument = useBoqWizardStore((state) => state.geotechDocument);
   const updateProjectDetails = useBoqWizardStore((state) => state.updateProjectDetails);
+  const editor = useRef<HTMLDivElement>(null);
   const [editingState, setEditingState] = useState<EditingState>({ itemId: null, field: null, value: '' });
   // isEdited also covers quantity, name and unit changes. Track only rate edits here.
   const [editedRates, setEditedRates] = useState<Set<string>>(() => new Set());
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
   const [showSavePrompt, setShowSavePrompt] = useState(false);
+  const [phonePrompt, setPhonePrompt] = useState(false);
+  const promptFocus = useOverlayFocus();
+  const Prompt = phonePrompt ? Drawer : Dialog;
+  const PromptContent = phonePrompt ? DrawerContent : DialogContent;
+  const PromptTitle = phonePrompt ? DrawerTitle : DialogTitle;
+  const PromptDescription = phonePrompt ? DrawerDescription : DialogDescription;
+  const PromptBody = phonePrompt ? DrawerScrollArea : 'div';
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -185,14 +210,17 @@ export default function BOQResultsStep({
 
   const startEditing = (
     itemId: string,
-    field: 'materialName' | 'quantity' | 'unit' | 'unitPriceUsd',
+    field: EditField,
     currentValue: string | number,
   ) => {
     setEditingState({ itemId, field, value: currentValue.toString() });
   };
 
   const cancelEditing = () => {
+    const cell = editor.current?.closest('td');
     setEditingState({ itemId: null, field: null, value: '' });
+    // The edit button remounts when the input closes.
+    requestAnimationFrame(() => cell?.querySelector<HTMLButtonElement>('.editable')?.focus());
   };
 
   const saveEditing = () => {
@@ -227,7 +255,11 @@ export default function BOQResultsStep({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') saveEditing();
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
+      e.preventDefault();
+      saveEditing();
+    }
     if (e.key === 'Escape') cancelEditing();
   };
 
@@ -271,7 +303,7 @@ export default function BOQResultsStep({
   };
 
   const results = { projectInfo, config, editedRooms, generatedBOQ: items };
-  const handleSave = async () => {
+  const handleSave = async (event?: React.MouseEvent<HTMLButtonElement>) => {
     if (saving.current) return;
     if (user) {
       saving.current = true;
@@ -397,7 +429,10 @@ export default function BOQResultsStep({
         setIsSaving(false);
       }
     } else {
-      // Show login prompt for unauthenticated users
+      // A tap doesn't focus buttons in every browser. Remember the actual
+      // opener (header or Project documents) before the portal takes focus.
+      event?.currentTarget.focus({ preventScroll: true });
+      setPhonePrompt(window.matchMedia('(max-width: 768px)').matches);
       setShowSavePrompt(true);
     }
   };
@@ -535,29 +570,57 @@ export default function BOQResultsStep({
                         note: item.calculationNote,
                         rateEdited: editedRates.has(item.id),
                       }, config.locationType || projectInfo.locationType);
+                      const renderField = (field: EditField, display: string) => {
+                        const label = fieldLabels[field];
+                        const subject = `${label.toLowerCase()} for ${item.materialName}`;
+                        if (editingState.itemId !== item.id || editingState.field !== field) {
+                          return (
+                            <button
+                              type="button"
+                              className={field === 'materialName' ? 'editable material-name' : 'editable'}
+                              onClick={() => startEditing(item.id, field, item[field])}
+                              aria-label={`Edit ${subject}`}
+                            >
+                              <span>{display}</span>
+                              <PencilSimple size={14} className="edit-icon" aria-hidden="true" />
+                            </button>
+                          );
+                        }
+
+                        const numeric = field === 'quantity' || field === 'unitPriceUsd';
+                        return (
+                          <div
+                            className={field === 'materialName' ? 'edit-cell wide' : 'edit-cell'}
+                            ref={editor}
+                            onKeyDown={handleKeyDown}
+                            onFocus={(event) => event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })}
+                          >
+                            <input
+                              type={numeric ? 'number' : 'text'}
+                              aria-label={`${label} for ${item.materialName}`}
+                              inputMode={numeric ? 'decimal' : undefined}
+                              min={numeric ? 0 : undefined}
+                              step={numeric ? 'any' : undefined}
+                              value={editingState.value}
+                              onChange={(e) => setEditingState({ ...editingState, value: e.target.value })}
+                              autoFocus
+                            />
+                            <button type="button" onClick={saveEditing} className="edit-action save" aria-label={`Save ${subject}`}>
+                              <Check size={18} weight="bold" />
+                            </button>
+                            <button type="button" onClick={cancelEditing} className="edit-action cancel" aria-label={`Cancel ${label.toLowerCase()} edit for ${item.materialName}`}>
+                              <X size={18} weight="bold" />
+                            </button>
+                          </div>
+                        );
+                      };
                       return (
                       <Fragment key={item.id}>
                       {isLaborCategory(item.category) && (index === 0 || !isLaborCategory(groupedItems[category][index - 1].category)) && <tr><th colSpan={6} scope="colgroup" className="text-left text-xs text-[var(--pw-ink-slate-500)]">Labour</th></tr>}
                       <tr className={`${item.isEdited ? 'edited' : ''} ${isEnablement ? 'enablement' : ''}`.trim()}>
                         <td className="col-material">
                           <div className="material-cell">
-                            {editingState.itemId === item.id && editingState.field === 'materialName' ? (
-                              <div className="edit-cell wide">
-                                <input
-                                  type="text"
-                                  value={editingState.value}
-                                  onChange={(e) => setEditingState({ ...editingState, value: e.target.value })}
-                                  onKeyDown={handleKeyDown}
-                                  autoFocus
-                                />
-                                <button onClick={saveEditing} className="edit-action save" aria-label="Save material name"><Check size={14} weight="bold" /></button>
-                                <button onClick={cancelEditing} className="edit-action cancel" aria-label="Cancel editing"><X size={14} weight="bold" /></button>
-                              </div>
-                            ) : (
-                              <button className="editable material-name" onClick={() => startEditing(item.id, 'materialName', item.materialName)}>
-                                {item.materialName}<PencilSimple size={12} className="edit-icon" />
-                              </button>
-                            )}
+                            {renderField('materialName', item.materialName)}
                             {isEnablement && (
                               <span className="enablement-chip">Enablement Cost</span>
                             )}
@@ -567,79 +630,16 @@ export default function BOQResultsStep({
                           </div>
                         </td>
                         <td className="col-qty" data-label="Quantity">
-                          {editingState.itemId === item.id && editingState.field === 'quantity' ? (
-                            <div className="edit-cell">
-                              <input
-                                type="number"
-                                value={editingState.value}
-                                onChange={(e) => setEditingState({ ...editingState, value: e.target.value })}
-                                onKeyDown={handleKeyDown}
-                                autoFocus
-                              />
-                              <button onClick={saveEditing} className="edit-action save" aria-label={`Save quantity for ${item.materialName}`}>
-                                <Check size={14} weight="bold" />
-                              </button>
-                              <button onClick={cancelEditing} className="edit-action cancel" aria-label="Cancel quantity edit">
-                                <X size={14} weight="bold" />
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              className="editable"
-                              onClick={() => startEditing(item.id, 'quantity', item.quantity)}
-                              aria-label={`Edit quantity for ${item.materialName}`}
-                            >
-                              {item.quantity.toLocaleString()}
-                              <PencilSimple size={12} className="edit-icon" />
-                            </button>
-                          )}
+                          {renderField('quantity', item.quantity.toLocaleString())}
                         </td>
                         <td className="col-unit" data-label="Unit">
-                          {editingState.itemId === item.id && editingState.field === 'unit' ? (
-                            <div className="edit-cell">
-                              <input type="text" value={editingState.value} onChange={(e) => setEditingState({ ...editingState, value: e.target.value })} onKeyDown={handleKeyDown} autoFocus />
-                              <button onClick={saveEditing} className="edit-action save" aria-label="Save unit"><Check size={14} weight="bold" /></button>
-                              <button onClick={cancelEditing} className="edit-action cancel" aria-label="Cancel editing"><X size={14} weight="bold" /></button>
-                            </div>
-                          ) : (
-                            <button className="editable" onClick={() => startEditing(item.id, 'unit', item.unit)}>
-                              {item.unit}<PencilSimple size={12} className="edit-icon" />
-                            </button>
-                          )}
+                          {renderField('unit', item.unit)}
                         </td>
                         <td className="col-price" data-label="Unit price">
-                          {editingState.itemId === item.id && editingState.field === 'unitPriceUsd' ? (
-                            <div className="edit-cell">
-                              <input
-                                type="number"
-                                step="0.01"
-                                value={editingState.value}
-                                onChange={(e) => setEditingState({ ...editingState, value: e.target.value })}
-                                onKeyDown={handleKeyDown}
-                                autoFocus
-                              />
-                              <button onClick={saveEditing} className="edit-action save" aria-label={`Save unit price for ${item.materialName}`}>
-                                <Check size={14} weight="bold" />
-                              </button>
-                              <button onClick={cancelEditing} className="edit-action cancel" aria-label="Cancel unit price edit">
-                                <X size={14} weight="bold" />
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="price-cell">
-                              <button
-                                type="button"
-                                className="editable"
-                                onClick={() => startEditing(item.id, 'unitPriceUsd', item.unitPriceUsd)}
-                                aria-label={`Edit unit price for ${item.materialName}`}
-                              >
-                                {formatPrice(item.unitPriceUsd, item.unitPriceZwg)}
-                                <PencilSimple size={12} className="edit-icon" />
-                              </button>
-                              <span className="price-basis">{rate.basis}</span>
-                            </div>
-                          )}
+                          <div className="price-cell">
+                            {renderField('unitPriceUsd', unitRate.format(item.unitPriceUsd))}
+                            <span className="price-basis">{rate.basis}</span>
+                          </div>
                         </td>
                         <td className="col-total" data-label="Line total">
                           {formatPrice(item.totalUsd, item.totalZwg)}
@@ -690,35 +690,34 @@ export default function BOQResultsStep({
         steps={saveSteps}
       />
 
-      {/* Save Prompt Modal */}
-      {showSavePrompt && (
-        <div className="modal-overlay" onClick={() => setShowSavePrompt(false)}>
-          <div className="save-modal" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-            <div className="modal-icon">
-              <FloppyDisk size={32} weight="light" />
-            </div>
-            <h3>Save to Your Projects</h3>
-            <p>Sign in or create an account to save this BOQ and access it anytime from your dashboard.</p>
-            <div className="modal-actions">
-              <button className="btn btn-secondary" onClick={() => setShowSavePrompt(false)}>
-                Cancel
-              </button>
-              <button
-                className="btn btn-primary"
-                onClick={() => persistAndRedirect('/auth/login')}
-              >
+      <Prompt open={showSavePrompt} onOpenChange={setShowSavePrompt}>
+        <PromptContent
+          {...promptFocus}
+          {...(!phonePrompt && { showCloseButton: false })}
+          className={phonePrompt ? 'bg-[var(--color-sheet)]' : 'max-h-[90dvh] overflow-y-auto p-0'}
+        >
+          <PromptBody>
+            <div className="save-prompt">
+              <span className="icon-tile mx-auto grid size-12 place-items-center rounded-xl" aria-hidden="true">
+                <FloppyDisk size={28} weight="duotone" />
+              </span>
+              <PromptTitle asChild><h2>Save to Your Projects</h2></PromptTitle>
+              <PromptDescription asChild>
+                <p>Sign in or create an account to save this BOQ and access it anytime from your dashboard.</p>
+              </PromptDescription>
+              <button type="button" className="btn sign-in" onClick={() => persistAndRedirect('/auth/login')}>
                 Sign In
               </button>
-              <button
-                className="btn btn-accent"
-                onClick={() => persistAndRedirect('/auth/signup')}
-              >
+              <button type="button" className="btn create-account" onClick={() => persistAndRedirect('/auth/signup')}>
                 Create Account
               </button>
+              <button type="button" className="btn" onClick={() => setShowSavePrompt(false)}>
+                Cancel
+              </button>
             </div>
-          </div>
-        </div>
-      )}
+          </PromptBody>
+        </PromptContent>
+      </Prompt>
 
       <style jsx>{`
         .boq-results {
@@ -766,14 +765,9 @@ export default function BOQResultsStep({
           gap: var(--spacing-sm);
         }
 
-        .header-actions .btn {
-          min-width: 44px;
-          min-height: 44px;
-          justify-content: center;
-        }
-
         .btn {
           display: flex;
+          justify-content: center;
           align-items: center;
           gap: var(--spacing-sm);
           padding: var(--spacing-sm) var(--spacing-md);
@@ -966,7 +960,7 @@ export default function BOQResultsStep({
         }
 
         .col-actions {
-          width: 40px;
+          width: 44px;
           text-align: center;
         }
 
@@ -1004,7 +998,7 @@ export default function BOQResultsStep({
           display: inline-flex;
           align-items: center;
           width: fit-content;
-          font-size: 0.65rem;
+          font-size: 0.75rem;
           text-transform: uppercase;
           letter-spacing: 0.04em;
           color: var(--pw-ink-0369a1);
@@ -1014,13 +1008,23 @@ export default function BOQResultsStep({
           font-weight: 600;
         }
 
+        .editable,
+        .edit-action,
+        .remove-btn,
+        .edit-cell input,
+        .btn {
+          min-width: 44px;
+          min-height: 44px;
+        }
+
         .editable {
           display: inline-flex;
           align-items: center;
           gap: var(--spacing-xs);
           cursor: pointer;
           padding: 2px 4px;
-          margin: -2px -4px;
+          text-align: left;
+          overflow-wrap: anywhere;
           border-radius: var(--radius-sm);
           color: inherit;
           background: transparent;
@@ -1028,38 +1032,44 @@ export default function BOQResultsStep({
           font: inherit;
         }
 
-        .editable:hover {
-          background: rgba(6, 20, 47, 0.04);
-        }
-
+        .btn:focus-visible,
         .editable:focus-visible,
+        .edit-cell input:focus-visible,
+        .edit-action:focus-visible,
         .remove-btn:focus-visible {
-          outline: 2px solid var(--color-accent);
+          outline: 3px solid var(--color-focus-ring);
           outline-offset: 2px;
         }
 
-        .editable .edit-icon {
-          opacity: 0;
-          color: var(--color-text-muted);
+        .editable :global(.edit-icon) {
+          flex: none;
+          color: var(--color-link);
         }
 
-        .editable:hover .edit-icon {
-          opacity: 1;
+        @media (hover: hover) and (pointer: fine) {
+          .editable:hover { background: var(--color-info-bg); }
+          .editable:not(:hover):not(:focus-visible) :global(.edit-icon) { opacity: 0; }
+          .remove-btn:hover {
+            background: var(--color-error-bg);
+            color: var(--color-danger-fg);
+          }
         }
 
         .edit-cell {
           display: flex;
           align-items: center;
-          gap: 4px;
+          gap: 8px;
         }
 
         .edit-cell input {
-          width: 80px;
+          width: 112px;
           padding: 4px 8px;
-          border: 1px solid var(--color-accent);
+          border: 1px solid var(--color-link);
           border-radius: var(--radius-sm);
-          font-size: 0.875rem;
+          font-size: 16px;
           text-align: right;
+          background: var(--input-bg);
+          color: var(--color-text);
         }
 
         .edit-cell.wide input {
@@ -1067,11 +1077,11 @@ export default function BOQResultsStep({
           text-align: left;
         }
 
-        .edit-action {
-          width: 24px;
-          height: 24px;
+        .edit-action,
+        .remove-btn {
+          flex: none;
           border: none;
-          border-radius: var(--radius-sm);
+          border-radius: var(--radius-md);
           cursor: pointer;
           display: flex;
           align-items: center;
@@ -1079,31 +1089,18 @@ export default function BOQResultsStep({
         }
 
         .edit-action.save {
-          background: var(--color-success);
+          background: var(--color-estimate-action);
           color: white;
         }
 
         .edit-action.cancel {
-          background: var(--color-error);
-          color: white;
+          background: var(--color-mist);
+          color: var(--color-text);
         }
 
         .remove-btn {
-          width: 28px;
-          height: 28px;
-          border: none;
           background: transparent;
           color: var(--color-text-muted);
-          cursor: pointer;
-          border-radius: var(--radius-sm);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-        }
-
-        .remove-btn:hover {
-          background: var(--color-error-bg);
-          color: var(--color-error);
         }
 
         .footer-actions {
@@ -1111,82 +1108,49 @@ export default function BOQResultsStep({
           justify-content: space-between;
         }
 
-        .modal-overlay {
-          position: fixed;
-          top: 0;
-          left: 0;
-          right: 0;
-          bottom: 0;
-          background: rgba(0, 0, 0, 0.5);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          z-index: 1000;
-        }
-
-        .save-modal {
-          background: var(--pw-fill-ffffff);
-          border-radius: var(--radius-lg);
-          padding: var(--spacing-xl);
-          max-width: 420px;
-          width: 90%;
+        .save-prompt {
+          display: grid;
+          gap: 8px;
+          padding: 24px;
           text-align: center;
-          box-shadow: 0 24px 50px rgba(6, 20, 47, 0.24);
-          animation: modalSlideUp 0.3s ease;
-        }
-
-        @keyframes modalSlideUp {
-          from {
-            opacity: 0;
-            transform: translateY(20px) scale(0.95);
-          }
-          to {
-            opacity: 1;
-            transform: translateY(0) scale(1);
-          }
-        }
-
-        .modal-icon {
-          width: 64px;
-          height: 64px;
-          margin: 0 auto var(--spacing-md);
-          background: rgba(78, 154, 247, 0.12);
-          border-radius: 50%;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          color: var(--color-accent);
-          border: 1px solid rgba(78, 154, 247, 0.2);
-        }
-
-        .save-modal h3 {
-          font-size: 1.25rem;
-          font-weight: 600;
           color: var(--color-text);
-          margin: 0 0 var(--spacing-sm) 0;
         }
 
-        .save-modal p {
-          font-size: 0.9375rem;
+        .save-prompt h2 {
+          font-size: 1.25rem;
+          font-weight: 700;
+        }
+
+        .save-prompt p {
           color: var(--color-text-secondary);
-          margin: 0 0 var(--spacing-lg) 0;
-          line-height: 1.5;
+          font-size: 0.9375rem;
+          margin-bottom: 12px;
         }
 
-        .modal-actions {
-          display: flex;
-          gap: var(--spacing-sm);
-          justify-content: center;
-          flex-wrap: wrap;
+        .save-prompt .btn {
+          font-weight: 600;
         }
 
-        .btn-accent {
-          background: var(--color-accent);
+        .save-prompt .sign-in {
           color: white;
+          background: var(--color-estimate-action);
         }
 
-        .btn-accent:hover {
-          background: var(--color-accent-dark);
+        .save-prompt .create-account {
+          background: var(--color-sheet-card);
+          border: 1px solid var(--color-border);
+          color: var(--color-link-strong);
+        }
+
+        :global([data-slot="drawer-content"]) .save-prompt {
+          padding-bottom: max(16px, env(safe-area-inset-bottom));
+          color: var(--studio-ink);
+        }
+
+        :global([data-slot="drawer-content"]) .save-prompt p { color: var(--studio-muted); }
+        :global([data-slot="drawer-content"]) .save-prompt .btn:focus-visible {
+          outline: 3px solid var(--studio-brass);
+          outline-offset: 2px;
         }
 
         .save-error {
@@ -1210,6 +1174,17 @@ export default function BOQResultsStep({
         .btn:disabled {
           opacity: 0.6;
           cursor: not-allowed;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .btn { transition: none; }
+          .spinning { animation: none; }
+        }
+
+        @media (max-width: 900px) {
+          .boq-table button, .edit-cell, .edit-cell input, .btn {
+            scroll-margin-bottom: calc(var(--mobile-nav-height) + 12px);
+          }
         }
 
         @media (max-width: 768px) {
@@ -1255,6 +1230,7 @@ export default function BOQResultsStep({
             align-items: flex-start;
             gap: 4px;
             min-width: 0;
+            overflow-wrap: anywhere;
             padding: 10px 12px;
             border-bottom: 1px solid var(--color-border-light);
             white-space: normal;
@@ -1263,7 +1239,7 @@ export default function BOQResultsStep({
           .boq-table td::before {
             content: attr(data-label);
             color: var(--color-text-muted);
-            font-size: 0.65rem;
+            font-size: 0.75rem;
             font-weight: 700;
             letter-spacing: .06em;
             text-transform: uppercase;
@@ -1287,12 +1263,17 @@ export default function BOQResultsStep({
             justify-content: center;
             border-bottom: 0;
           }
-          .boq-table .col-actions .remove-btn { width: 40px; height: 40px; }
-          .boq-table .editable { min-height: 36px; }
-          .boq-table .editable .edit-icon { opacity: 1; }
-          .boq-table .edit-cell { flex-wrap: wrap; }
-          .boq-table .edit-cell input { width: min(120px, 100%); min-height: 38px; }
-          .boq-table .edit-action { width: 36px; height: 36px; }
+          .boq-table td:has(.edit-cell) { grid-column: 1 / -1; }
+          .editable { max-width: 100%; }
+          .material-cell, .price-cell { width: 100%; }
+          .boq-table .edit-cell {
+            display: grid;
+            width: 100%;
+            grid-template-columns: minmax(0, 1fr) 44px 44px;
+          }
+          .boq-table .edit-cell input { width: 100%; }
+          .boq-table .edit-cell.wide input { grid-column: 1 / -1; }
+          .boq-table .edit-cell.wide .save { grid-column: 2; }
           .boq-table .price-basis { line-height: 1.35; }
 
           .footer-actions {
