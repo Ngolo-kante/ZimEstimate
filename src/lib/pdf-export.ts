@@ -3,6 +3,7 @@ import type { BOQItem as QuickLine, LaborConfig } from '@/lib/quick-projects/eng
 import { isLaborCategory } from '@/lib/calculations/laborSubstages';
 import { groupBoqByStage } from '@/lib/boqPresentation';
 import { formatQuantity } from '@/lib/format';
+import { formatScopeLabel } from '@/lib/projects/projectList';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Project, BOQItem } from './database.types';
@@ -324,8 +325,9 @@ export function generateBOQPDF(
         yPos += 5;
     }
 
-    doc.text(`Scope: ${project.scope.replace('_', ' ')}`, margin, yPos);
-    yPos += 5;
+    const scopeLines = doc.splitTextToSize(`Scope: ${formatScopeLabel(project)}`, pageWidth - margin * 2);
+    doc.text(scopeLines, margin, yPos);
+    yPos += 5 * scopeLines.length;
 
     doc.text(`Labour: ${project.labor_preference === 'with_labor' ? 'Included' : 'Materials Only'}`, margin, yPos);
     yPos += 5;
@@ -344,7 +346,7 @@ export function generateBOQPDF(
     doc.setTextColor(...primaryColor);
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
-    doc.text('TOTAL BUDGET', margin + 10, yPos + 10);
+    doc.text('TOTAL ESTIMATE', margin + 10, yPos + 10);
 
     doc.setFontSize(16);
     doc.setTextColor(...accentColor);
@@ -645,8 +647,9 @@ function buildBOQDocument(data: VisionBOQData, currency: 'USD' | 'ZWG'): jsPDF {
         return value.replace('_', ' ');
     };
 
-    doc.text(`Scope: ${formatConfigValue(data.config.scope)}`, margin, yPos);
-    yPos += 5;
+    const scopeLines = doc.splitTextToSize(`Scope: ${formatConfigValue(data.config.scope)}`, pageWidth - margin * 2);
+    doc.text(scopeLines, margin, yPos);
+    yPos += 5 * scopeLines.length;
 
     doc.text(`Wall Material: ${formatConfigValue(data.config.brickType)}`, margin, yPos);
     yPos += 5;

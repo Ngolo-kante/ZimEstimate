@@ -35,10 +35,9 @@ export function filterProjects(projects: Project[], { searchQuery, statusFilter,
 
     // Apply scope filter
     if (scopeFilter !== 'all') {
-        result = result.filter(p =>
-            p.scope === scopeFilter ||
-            (p.selected_stages && p.selected_stages.includes(scopeFilter))
-        );
+        result = result.filter(p => p.selected_stages?.length
+            ? p.selected_stages.includes(scopeFilter)
+            : p.scope === scopeFilter);
     }
 
     // Apply sorting
@@ -148,7 +147,7 @@ const STAGE_LABELS: Record<string, string> = {
 export const formatStageLabel = (stage: string) => STAGE_LABELS[stage] || stage.replace('_', ' ');
 
 /** The chosen stages, or the project scope when none are chosen. */
-export const formatScopeLabel = (project: Project) => {
+export const formatScopeLabel = (project: Pick<Project, 'scope' | 'selected_stages'>) => {
     if (project.selected_stages && project.selected_stages.length > 0) {
         return project.selected_stages.map(formatStageLabel).join(', ');
     }

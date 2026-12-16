@@ -108,7 +108,7 @@ export default function ProjectsGrid({
                         <CardHeader>
                             <div className="project-header">
                                 <CardTitle><Link href={`/projects/${project.id}`} className="project-link">{project.name}</Link></CardTitle>
-                                {project.scope !== 'entire_house' && <span className="build-type">{formatScopeLabel(project)}</span>}
+                                {(project.scope !== 'entire_house' || !!project.selected_stages?.length) && <span className="build-type">{formatScopeLabel(project)}</span>}
                                 <StageBadge project={project} stages={stages} />
                             </div>
                             <ProjectActionsMenu project={project} profile={profile} actions={actions} />

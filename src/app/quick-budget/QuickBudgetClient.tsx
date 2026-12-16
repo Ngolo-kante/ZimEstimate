@@ -8,7 +8,7 @@ import { useRouter } from 'next/navigation';
 import MainLayout from '@/components/layout/MainLayout';
 import Input from '@/components/ui/Input';
 import Button from '@/components/ui/Button';
-import { displayCoverage, estimateStageReach, stageStatusFromParams, stageStatusToParams, type StageId, type StageStatus, typicalRoomCount } from '@/lib/estimators/stageBudgetEstimator';
+import { displayCoverage, estimateStageReach, stageStatusFromParams, stageStatusToParams, type StageId, type StageReachResult, type StageStatus, typicalRoomCount } from '@/lib/estimators/stageBudgetEstimator';
 import { addLaterFromParam, addLaterItemFor, type AddLaterId } from '@/lib/estimators/addLater';
 import { HOUSE_DEFAULTS, HOUSE_PROFILES, HOUSE_BRICKS, HOUSE_BRICK_LABELS, HOUSE_FLOORS, HOUSE_FLOOR_LABELS, floorsFromParam, type HouseFloors, brickFromParam, defaultBrickFor, type HouseBrick, type HouseLocation } from '@/lib/estimators/houseBudgetOptions';
 import { generateBOQFromBasics, ManualBuilderConfig } from '@/lib/calculations';
@@ -28,7 +28,12 @@ import { loadPdfExport, PDF_LOAD_ERROR } from '@/lib/loadPdfExport';
 import CostDonut, { COST_COLORS } from '@/components/ui/CostDonut';
 import RoofProfileIcon from '@/components/ui/RoofProfileIcon';
 import RoofShapeIcon from '@/components/ui/RoofShapeIcon';
-import { stageOfLaborCategory, type LaborRates } from '@/lib/calculations/laborSubstages';
+import type { LaborRates } from '@/lib/calculations/laborSubstages';
+import type { GeneratedBOQItem } from '@/lib/vision/types';
+import type { ProjectScope } from '@/lib/database.types';
+import { boqStage } from '@/lib/boqPresentation';
+import { formatUsd as formatExactUsd } from '@/lib/format';
+import { formatScopeLabel } from '@/lib/projects/projectList';
 import { COUNCIL_TARIFF, councilFeesTotal } from '@/lib/projectFees';
 import { DEFAULT_ROOF_COVERING, DEFAULT_ROOF_SHAPE, ROOF_COVERINGS, ROOF_SHAPES, type RoofCovering, type RoofShape } from '@/lib/calculations/roofingOptions';
 import { captureProductEvent, getBudgetBand, recordSharedLinkArrival } from '@/lib/productAnalytics';
@@ -82,6 +87,30 @@ const profileOptions = [
     config: HOUSE_PROFILES.economy,
   },
 ] as const;
+
+/** Save and export the full cost of the chosen work, including deferred extras. */
+export function houseBudgetPayload(estimate: StageReachResult, detailedItems: GeneratedBOQItem[]) {
+  const included = estimate.rows.filter(row => row.status === 'build');
+  // The calculator groups services under finishing. Projects store them separately.
+  const stages = included.flatMap(row => row.id === 'finishing' ? ['finishing', 'services'] : [row.id]);
+  const scope: ProjectScope = stages.length === 1 ? included[0].id : 'entire_house';
+  const project = {
+    scope,
+    selected_stages: included.length === estimate.rows.length ? null : stages,
+    budget_target_usd: estimate.budgetUsd,
+    description: `Budget check: ${formatExactUsd(estimate.budgetUsd)} budget, ${displayCoverage(estimate.coveragePercent)}% coverage.`,
+  };
+  const items = detailedItems.filter(item => stages.includes(boqStage(item.category)));
+  const totals = items.reduce(
+    (acc, item) => {
+      acc.usd += item.totalUsd || 0;
+      acc.zwg += item.totalZwg || 0;
+      return acc;
+    },
+    { usd: 0, zwg: 0 }
+  );
+  return { project, items, totals };
+}
 
 export default function QuickBudgetPage() {
   const router = useRouter();
@@ -214,25 +243,6 @@ export default function QuickBudgetPage() {
     return generateBOQFromBasics(manualBuilderConfig);
   }, [manualBuilderConfig]);
 
-  // The lines this budget pays for: stages already built or left for later are
-  // dropped, and so is their labour (a labour line names its sub-stage).
-  const countedItems = useMemo(() => detailedItems.filter((item) => {
-    const laborStage = stageOfLaborCategory(item.category);
-    const stage = (laborStage ?? item.category) === 'services' ? 'finishing' : (laborStage ?? item.category);
-    return !stage || (stageStatus[stage as StageId] ?? 'build') === 'build';
-  }), [detailedItems, stageStatus]);
-
-  const totals = useMemo(() => {
-    return countedItems.reduce(
-      (acc, item) => {
-        acc.usd += item.totalUsd || 0;
-        acc.zwg += item.totalZwg || 0;
-        return acc;
-      },
-      { usd: 0, zwg: 0 }
-    );
-  }, [countedItems]);
-
   const stageEstimate = useMemo(() => {
     if (estimatorErrors.budget || estimatorErrors.area) return null;
     return estimateStageReach({
@@ -267,6 +277,9 @@ export default function QuickBudgetPage() {
     selectedProfile.config.cementType,
     selectedProfile.config.wallHeightM,
   ]);
+
+  const houseBOQ = useMemo(() => stageEstimate ? houseBudgetPayload(stageEstimate, detailedItems) : null,
+    [stageEstimate, detailedItems]);
 
   const nextLockedStage = useMemo(() => {
     if (!stageEstimate) return null;
@@ -337,7 +350,7 @@ export default function QuickBudgetPage() {
   const formatUsd = (amount: number) => `$${Math.round(amount).toLocaleString()}`;
 
   const handleSaveProject = async () => {
-    if (!manualBuilderConfig || !stageEstimate) {
+    if (!houseBOQ) {
       showError('Complete valid inputs first to save this estimate.');
       return;
     }
@@ -369,8 +382,7 @@ export default function QuickBudgetPage() {
       const { project, error: createError } = await createProject({
         name: projectName,
         location: locationLabel,
-        description: `Budget check: $${Math.round(parsedBudget).toLocaleString()} budget, ${overallPercent}% coverage.`,
-        scope: 'entire_house',
+        ...houseBOQ.project,
         labor_preference: includeLabor ? 'with_labor' : 'materials_only',
         soil_type: null,
         site_slope: null,
@@ -385,7 +397,7 @@ export default function QuickBudgetPage() {
         return;
       }
 
-      const itemsPayload = countedItems.map((item, index) => ({
+      const itemsPayload = houseBOQ.items.map((item, index) => ({
         material_id: item.materialId,
         material_name: item.materialName,
         category: item.category,
@@ -399,9 +411,7 @@ export default function QuickBudgetPage() {
 
       const { project: savedProject, items: savedItems, error: saveError } = await saveProjectWithItems(
         project.id,
-        {
-          selected_stages: stageEstimate.rows.filter((row) => row.status === 'build' && row.affordable).map((row) => row.id),
-        },
+        {},
         itemsPayload
       );
 
@@ -489,7 +499,7 @@ export default function QuickBudgetPage() {
   };
 
   const handleGenerateBOQ = async () => {
-    if (!manualBuilderConfig || detailedItems.length === 0) {
+    if (!houseBOQ || houseBOQ.items.length === 0) {
       showError('Complete valid inputs first to generate a BOQ.');
       return;
     }
@@ -509,7 +519,7 @@ export default function QuickBudgetPage() {
           source: 'Budget Estimator',
           location: locationLabel,
           totalArea: parsedArea,
-          items: countedItems.map((item) => ({
+          items: houseBOQ.items.map((item) => ({
             material_name: item.materialName,
             category: item.category,
             quantity: item.quantity,
@@ -518,12 +528,9 @@ export default function QuickBudgetPage() {
             unit_price_zwg: item.unitPriceZwg,
             note: item.calculationNote,
           })),
-          totals: {
-            usd: totals.usd,
-            zwg: totals.zwg,
-          },
+          totals: houseBOQ.totals,
           config: {
-            scope: 'entire_house',
+            scope: formatScopeLabel(houseBOQ.project),
             brickType,
             cementType: selectedProfile.config.cementType,
             includeLabor,
@@ -1004,9 +1011,9 @@ export default function QuickBudgetPage() {
                     action row every budget tab shows — the solar and borehole
                     explorers repeat it so switching tabs does not change what
                     the buttons at the bottom are or where they sit. */}
-                {stageEstimate.addLaterUsd > 0 && (
+                {houseBOQ && stageEstimate.addLaterUsd > 0 && (
                   <p className="boq-scope">
-                    <strong>Full BOQ · {formatUsd(totals.usd)}</strong><br />
+                    <strong>Full BOQ · {formatExactUsd(houseBOQ.totals.usd)}</strong><br />
                     Saving or downloading includes {formatUsd(stageEstimate.addLaterUsd)} of deferred items.
                     Sharing keeps your current selections.
                   </p>

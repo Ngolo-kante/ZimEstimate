@@ -53,6 +53,7 @@ export async function createProject(data: {
     scope?: ProjectScope;
     labor_preference?: LaborPreference;
     selected_stages?: string[] | null;
+    budget_target_usd?: number | null;
     usage_tracking_enabled?: boolean;
     soil_type?: ProjectSoilType | null;
     site_slope?: SiteSlopeType | null;
@@ -77,6 +78,7 @@ export async function createProject(data: {
         labor_preference: data.labor_preference || 'materials_only',
         status: 'draft',
         selected_stages: data.selected_stages ?? null,
+        ...(data.budget_target_usd !== undefined ? { budget_target_usd: data.budget_target_usd } : {}),
         usage_tracking_enabled: data.usage_tracking_enabled ?? false,
         total_usd: 0,
         total_zwg: 0,
