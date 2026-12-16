@@ -2,10 +2,9 @@
 
 import { isLaborCategory } from '@/lib/calculations/laborSubstages';
 import { materialsBeforeLabor } from '@/lib/boqPresentation';
-import { Fragment, useState, useMemo } from 'react';
+import { Fragment, useId, useState, useMemo } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import {
-  Sparkle,
   Plus,
   CaretDown,
   CaretUp,
@@ -18,7 +17,7 @@ import {
   ArrowsIn,
   Minus,
 } from '@phosphor-icons/react';
-import { useBoqWizardStore, type BOQItem } from '@/store/boqWizardStore';
+import { needsQuote, quotedRate, QUOTE_PENDING, useBoqWizardStore, type BOQItem } from '@/store/boqWizardStore';
 import { LineWhyButton, LineWhyPanel } from './LineWhy';
 
 const MILESTONE_LABELS: Record<string, string> = {
@@ -37,6 +36,35 @@ function formatUSD(amount: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+function UnitPrice({ item, milestoneId }: { item: BOQItem; milestoneId: string }) {
+  const update = useBoqWizardStore((state) => state.updateMilestoneItem);
+  const pending = needsQuote(item);
+  const hintId = useId();
+  return (
+    <div>
+      <label className="inline-flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+        <span className="md:hidden">USD / {item.unit}</span>
+        <span className="hidden md:inline">$</span>
+        <input
+          type="number"
+          inputMode="decimal"
+          min="0"
+          step="any"
+          value={pending ? '' : item.actualPriceUsd}
+          onChange={(event) => {
+            const { value, valueAsNumber } = event.currentTarget;
+            update(milestoneId, item.id, { actualPriceUsd: value === '' ? null : valueAsNumber });
+          }}
+          aria-label={`Unit price USD for ${item.materialName}`}
+          aria-describedby={pending ? hintId : undefined}
+          className="min-h-11 w-28 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-right text-base font-semibold tabular-nums text-[var(--color-text)] focus:border-[var(--color-estimate-action)]"
+        />
+      </label>
+      {pending && <p id={hintId} className="mt-1 text-xs font-semibold text-[var(--color-warning-fg)]">{QUOTE_PENDING}</p>}
+    </div>
+  );
 }
 
 export default function BOQTable() {
@@ -62,7 +90,8 @@ export default function BOQTable() {
   const [newItemName, setNewItemName] = useState('');
   const [newItemQty, setNewItemQty] = useState('1');
   const [newItemUnit, setNewItemUnit] = useState('each');
-  const [newItemPrice, setNewItemPrice] = useState('0');
+  const [newItemPrice, setNewItemPrice] = useState('');
+  const [isContingency, setIsContingency] = useState(false);
 
   // Filter visible milestones based on scope and labor options
   const visibleMilestones = useMemo(() => {
@@ -124,11 +153,23 @@ export default function BOQTable() {
     });
   };
 
+  const startLine = (milestoneId: string, contingency: boolean) => {
+    setAddingToMilestone(milestoneId);
+    setIsContingency(contingency);
+    setNewItemName(contingency ? `Contingency allowance — ${MILESTONE_LABELS[milestoneId] || milestoneId}` : '');
+    setNewItemQty('1');
+    setNewItemUnit(contingency ? 'lot' : 'each');
+    setNewItemPrice('');
+  };
+
   const handleAddCustomSubmit = (milestoneId: string) => {
     if (!newItemName.trim()) return;
-    const id = `custom-${milestoneId}-${Date.now()}`;
+    // Each quote is independent, even when two are added to the same stage.
+    const id = `${isContingency ? 'contingency' : 'custom'}-${milestoneId}-${Date.now()}`;
     const qty = Math.max(0, parseFloat(newItemQty) || 1);
-    const price = Math.max(0, parseFloat(newItemPrice) || 0);
+    const price = newItemPrice === '' ? null : Number(newItemPrice);
+    if (price !== null && (!Number.isFinite(price) || price < 0)) return;
+    const rate = quotedRate(price);
 
     addMilestoneItem(milestoneId, {
       id,
@@ -137,38 +178,12 @@ export default function BOQTable() {
       quantity: qty,
       calculatedQuantity: qty,
       unit: newItemUnit.trim() || 'each',
-      averagePriceUsd: price,
-      averagePriceZwg: price * 30,
-      actualPriceUsd: price,
-      actualPriceZwg: price * 30,
+      averagePriceUsd: rate.actualPriceUsd,
+      averagePriceZwg: rate.actualPriceZwg,
+      ...rate,
       category: milestoneId,
-      isOverridden: true,
     });
-
-    setNewItemName('');
-    setNewItemQty('1');
-    setNewItemUnit('each');
-    setNewItemPrice('0');
     setAddingToMilestone(null);
-  };
-
-  const addAiSuggestion = (milestoneId: string) => {
-    const id = `ai-${milestoneId}-${Date.now()}`;
-    addMilestoneItem(milestoneId, {
-      id,
-      materialId: `${milestoneId}-allowance`,
-      materialName: `${MILESTONE_LABELS[milestoneId] || milestoneId} Contingency Allowance`,
-      quantity: 1,
-      calculatedQuantity: 1,
-      unit: 'lot',
-      averagePriceUsd: 150,
-      averagePriceZwg: 4500,
-      actualPriceUsd: 150,
-      actualPriceZwg: 4500,
-      description: 'AI recommended contingency allowance line item',
-      category: milestoneId,
-      isOverridden: true,
-    });
   };
 
   const handleRevertItem = (milestoneId: string, item: BOQItem) => {
@@ -245,7 +260,7 @@ export default function BOQTable() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 aria-label="Search line items by name or unit"
-                className="w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] py-2 pl-9 pr-3 text-xs sm:text-sm text-[var(--color-text)] placeholder-[var(--color-text-secondary)] outline-none transition-none focus:border-[var(--color-accent)] focus:bg-[var(--color-surface)]"
+                className="min-h-11 w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] py-2 pl-9 pr-3 text-base text-[var(--color-text)] placeholder-[var(--color-text-secondary)] outline-none transition-none focus:border-[var(--color-accent)] focus:bg-[var(--color-surface)]"
               />
             </div>
 
@@ -255,7 +270,7 @@ export default function BOQTable() {
               onClick={() => setFilterModifiedOnly(!filterModifiedOnly)}
               aria-pressed={filterModifiedOnly}
               aria-label="Toggle filter for edited line items only"
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-none ${
+              className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-none ${
                 filterModifiedOnly
                   ? 'border-[var(--color-accent)] bg-[var(--color-accent-bg)] text-[var(--color-accent)]'
                   : 'border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface)]'
@@ -271,7 +286,7 @@ export default function BOQTable() {
             type="button"
             onClick={toggleExpandAll}
             aria-label={allExpanded ? 'Collapse all milestones' : 'Expand all milestones'}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-surface)] transition-none"
+            className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-surface)] transition-none"
           >
             {allExpanded ? <ArrowsIn size={14} /> : <ArrowsOut size={14} />}
             <span>{allExpanded ? 'Collapse All' : 'Expand All'}</span>
@@ -311,7 +326,7 @@ export default function BOQTable() {
                   onClick={() => toggleMilestoneExpanded(milestone.id)}
                   aria-expanded={milestone.expanded}
                   aria-controls={`milestone-panel-${milestone.id}`}
-                  className="flex items-center gap-3 text-left font-bold text-[var(--color-text)] outline-none hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] rounded-lg p-1"
+                  className="flex min-h-11 items-center gap-3 text-left font-bold text-[var(--color-text)] outline-none hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] rounded-lg p-1"
                 >
                   <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--color-border-light)] bg-[var(--color-surface)] text-[var(--color-text)] shadow-2xs">
                     {milestone.expanded ? <CaretUp size={16} /> : <CaretDown size={16} />}
@@ -470,29 +485,12 @@ export default function BOQTable() {
 
                                     {/* Unit Price */}
                                     <td className="px-4 py-3 align-middle text-right font-medium text-[var(--color-text)]">
-                                      <div className="inline-flex items-center gap-1 justify-end">
-                                        <span className="text-xs text-[var(--color-text-muted)]">$</span>
-                                        <input
-                                          type="number"
-                                          min="0"
-                                          step="any"
-                                          value={item.actualPriceUsd}
-                                          onChange={(e) =>
-                                            updateMilestoneItem(milestone.id, item.id, {
-                                              actualPriceUsd: Math.max(0, parseFloat(e.target.value) || 0),
-                                              ...(isFeeAllowance ? { actualPriceZwg: Math.max(0, parseFloat(e.target.value) || 0) * 30 } : {}),
-                                              isOverridden: true,
-                                            })
-                                          }
-                                          aria-label={`Unit price USD for ${item.materialName}`}
-                                          className="w-20 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] py-1 px-1.5 text-right text-xs sm:text-sm font-semibold text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]"
-                                        />
-                                      </div>
+                                      <UnitPrice item={item} milestoneId={milestone.id} />
                                     </td>
 
                                     {/* Line Total */}
                                     <td className="px-5 py-3 align-middle text-right font-bold text-[var(--color-text)]">
-                                      {formatUSD(lineTotal)}
+                                      {needsQuote(item) ? '—' : formatUSD(lineTotal)}
                                     </td>
 
                                     {/* Action Buttons: Revert & Delete */}
@@ -548,40 +546,41 @@ export default function BOQTable() {
                             return (
                               <div key={item.id} className="p-4 space-y-3 bg-[var(--color-surface)]">
                                 {isLaborCategory(item.category) && (index === 0 || !isLaborCategory(filteredItems[index - 1].category)) && <h4 className="text-xs font-semibold text-[var(--color-text-muted)]">Labour</h4>}
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="flex-1">
-                                    <input
-                                      type="text"
-                                      value={item.materialName}
-                                      readOnly={isFeeAllowance}
-                                      onChange={(e) =>
-                                        updateMilestoneItem(milestone.id, item.id, {
-                                          materialName: e.target.value,
-                                          isOverridden: true,
-                                        })
-                                      }
-                                      aria-label={`Material name for ${item.materialName}`}
-                                      className="w-full rounded-md border border-transparent bg-transparent py-0.5 text-xs font-bold text-[var(--color-text)] outline-none focus:border-[var(--color-border)]"
-                                    />
-                                    {isModified && (
-                                      <p className="mt-0.5 text-xs font-bold text-[var(--color-accent)]">
-                                        Edited {item.calculatedQuantity !== undefined && `(Calc: ${item.calculatedQuantity})`}
-                                      </p>
-                                    )}
-                                    <LineWhyButton
-                                      open={whyOpenId === item.id}
-                                      onToggle={() => setWhyOpenId((id) => (id === item.id ? null : item.id))}
-                                      name={item.materialName}
-                                    />
-                                  </div>
+                                <div className="[&>button]:min-h-11">
+                                  <input
+                                    type="text"
+                                    value={item.materialName}
+                                    readOnly={isFeeAllowance}
+                                    onChange={(e) =>
+                                      updateMilestoneItem(milestone.id, item.id, {
+                                        materialName: e.target.value,
+                                        isOverridden: true,
+                                      })
+                                    }
+                                    aria-label={`Material name for ${item.materialName}`}
+                                    className="min-h-11 w-full rounded-md border border-transparent bg-transparent py-0.5 text-base font-bold text-[var(--color-text)] outline-none focus:border-[var(--color-border)]"
+                                  />
+                                  {isModified && (
+                                    <p className="mt-0.5 text-xs font-bold text-[var(--color-accent)]">
+                                      Edited {item.calculatedQuantity !== undefined && `(Calc: ${item.calculatedQuantity})`}
+                                    </p>
+                                  )}
+                                  <LineWhyButton
+                                    open={whyOpenId === item.id}
+                                    onToggle={() => setWhyOpenId((id) => (id === item.id ? null : item.id))}
+                                    name={item.materialName}
+                                  />
+                                </div>
 
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <UnitPrice item={item} milestoneId={milestone.id} />
                                   <div className="text-right">
-                                    <p className="text-xs font-extrabold text-[var(--color-text)]">{formatUSD(lineTotal)}</p>
-                                    <p className="text-xs text-[var(--color-text-muted)] font-medium">${item.actualPriceUsd} / {item.unit}</p>
+                                    <p className="text-xs text-[var(--color-text-muted)]">Line total</p>
+                                    <p className="text-sm font-extrabold tabular-nums text-[var(--color-text)]">{needsQuote(item) ? '—' : formatUSD(lineTotal)}</p>
                                   </div>
                                 </div>
 
-                                <div className="flex items-center justify-between pt-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                                   <div className="flex items-center gap-1">
                                     {!isFeeAllowance && <button
                                       type="button"
@@ -593,7 +592,7 @@ export default function BOQTable() {
                                         )
                                       }
                                       aria-label={`Decrease quantity of ${item.materialName}`}
-                                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text)]"
+                                      className="flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text)]"
                                     >
                                       <Minus size={12} />
                                     </button>}
@@ -610,7 +609,7 @@ export default function BOQTable() {
                                         )
                                       }
                                       aria-label={`Quantity of ${item.materialName}`}
-                                      className="w-16 rounded-lg border border-[var(--color-border)] py-1 text-center text-xs font-bold text-[var(--color-text)] outline-none"
+                                      className="min-h-11 w-16 rounded-lg border border-[var(--color-border)] py-1 text-center text-base font-bold text-[var(--color-text)] outline-none"
                                     />}
                                     {!isFeeAllowance && <button
                                       type="button"
@@ -622,7 +621,7 @@ export default function BOQTable() {
                                         )
                                       }
                                       aria-label={`Increase quantity of ${item.materialName}`}
-                                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text)]"
+                                      className="flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text)]"
                                     >
                                       <Plus size={12} />
                                     </button>}
@@ -635,7 +634,7 @@ export default function BOQTable() {
                                         type="button"
                                         onClick={() => handleRevertItem(milestone.id, item)}
                                         aria-label={`Revert ${item.materialName}`}
-                                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--color-border)] text-[var(--color-accent)]"
+                                        className="flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--color-border)] text-[var(--color-accent)]"
                                       >
                                         <ArrowCounterClockwise size={14} />
                                       </button>
@@ -644,7 +643,7 @@ export default function BOQTable() {
                                       type="button"
                                       onClick={() => removeMilestoneItem(milestone.id, item.id)}
                                       aria-label={`Delete ${item.materialName}`}
-                                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--color-border-light)] text-[var(--color-error)]"
+                                      className="flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--color-border-light)] text-[var(--color-error)]"
                                     >
                                       <Trash size={14} />
                                     </button>}
@@ -658,19 +657,19 @@ export default function BOQTable() {
                       </>
                     )}
 
-                    {/* Milestone Footer Actions (Add Material & AI Suggestion) */}
+                    {/* Milestone Footer Actions (Add Item & Contingency) */}
                     <div className="border-t border-[var(--color-border-light)] bg-[var(--color-background)] p-3.5 sm:px-6">
                       {addingToMilestone === milestone.id ? (
                         <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-2xs">
-                          <p className="text-xs font-bold text-[var(--color-text)]">Add Custom Line Item to {MILESTONE_LABELS[milestone.id] || milestone.id}</p>
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                          <p className="text-xs font-bold text-[var(--color-text)]">{isContingency ? 'Contingency allowance · 1 lot' : 'Add Custom Line Item'} · {MILESTONE_LABELS[milestone.id] || milestone.id}</p>
+                          {!isContingency && <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                             <input
                               type="text"
                               placeholder="Material name..."
                               value={newItemName}
                               onChange={(e) => setNewItemName(e.target.value)}
                               aria-label="Custom item material name"
-                              className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-2 text-xs text-[var(--color-text)] outline-none sm:col-span-2"
+                              className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] min-h-11 min-w-0 p-2 text-base text-[var(--color-text)] sm:col-span-2"
                             />
                             <input
                               type="number"
@@ -678,7 +677,7 @@ export default function BOQTable() {
                               value={newItemQty}
                               onChange={(e) => setNewItemQty(e.target.value)}
                               aria-label="Custom item quantity"
-                              className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-2 text-xs text-[var(--color-text)] outline-none"
+                              className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] min-h-11 min-w-0 p-2 text-base text-[var(--color-text)]"
                             />
                             <input
                               type="text"
@@ -686,33 +685,38 @@ export default function BOQTable() {
                               value={newItemUnit}
                               onChange={(e) => setNewItemUnit(e.target.value)}
                               aria-label="Custom item unit"
-                              className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-2 text-xs text-[var(--color-text)] outline-none"
+                              className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] min-h-11 min-w-0 p-2 text-base text-[var(--color-text)]"
                             />
-                          </div>
-                          <div className="flex items-center justify-between pt-1">
+                          </div>}
+                          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                             <div className="flex items-center gap-1 text-xs">
-                              <span className="text-[var(--color-text-muted)] font-medium">Unit Price (USD):</span>
+                              <span className="text-[var(--color-text-muted)] font-medium">{isContingency ? 'Quote (USD)' : 'Unit price (USD)'}</span>
                               <input
                                 type="number"
-                                placeholder="Price USD"
+                                inputMode="decimal"
+                                min="0"
+                                step="any"
+                                autoFocus={isContingency}
                                 value={newItemPrice}
                                 onChange={(e) => setNewItemPrice(e.target.value)}
-                                aria-label="Custom item unit price USD"
-                                className="w-24 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-1.5 text-xs text-[var(--color-text)] outline-none font-bold"
+                                aria-label={isContingency ? 'Contingency quote in USD' : 'Custom item unit price USD'}
+                                className="min-h-11 w-28 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-1.5 text-base tabular-nums text-[var(--color-text)] font-bold"
                               />
                             </div>
+                            {newItemPrice === '' && <p className="text-xs text-[var(--color-text-muted)]">{QUOTE_PENDING}. Leave blank to price later.</p>}
+                            {Number(newItemPrice) < 0 && <p role="alert" className="text-xs text-[var(--color-error)]">Enter zero or more.</p>}
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() => setAddingToMilestone(null)}
-                                className="rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-xs font-semibold text-[var(--color-text-muted)] hover:bg-[var(--color-background)]"
+                                className="rounded-lg border border-[var(--color-border)] min-h-11 px-3 py-1.5 text-xs font-semibold text-[var(--color-text-muted)] hover:bg-[var(--color-background)]"
                               >
                                 Cancel
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleAddCustomSubmit(milestone.id)}
-                                className="rounded-lg bg-[var(--color-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--color-surface)] hover:opacity-90"
+                                className="min-h-11 rounded-lg bg-[var(--color-estimate-action)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
                               >
                                 Add Line Item
                               </button>
@@ -724,17 +728,17 @@ export default function BOQTable() {
                           <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
-                              onClick={() => setAddingToMilestone(milestone.id)}
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--color-text)] hover:bg-[var(--color-background)] transition-none shadow-2xs"
+                              onClick={() => startLine(milestone.id, false)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] min-h-11 px-3 py-1.5 text-xs font-semibold text-[var(--color-text)] hover:bg-[var(--color-background)] transition-none shadow-2xs"
                             >
                               <Plus size={14} className="text-[var(--color-accent)]" /> Add Item
                             </button>
                             {milestone.id !== 'project_fees' && <button
                               type="button"
-                              onClick={() => addAiSuggestion(milestone.id)}
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--color-accent)]/30 bg-[var(--color-accent-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--color-accent)] hover:opacity-90 transition-none shadow-2xs"
+                              onClick={() => startLine(milestone.id, true)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--color-estimate-action)]/30 bg-[var(--color-accent-bg)] min-h-11 px-3 py-1.5 text-xs font-semibold text-[var(--pw-ink-1d4ed8)] hover:opacity-90 transition-none shadow-2xs"
                             >
-                              <Sparkle size={14} /> AI Allowance
+                              <Plus size={14} /> Add contingency
                             </button>}
                           </div>
                           <span className="text-xs text-[var(--color-text-muted)] font-semibold">
@@ -766,7 +770,7 @@ export default function BOQTable() {
           <button
             type="button"
             onClick={toggleExpandAll}
-            className="rounded-xl border border-[var(--color-primary-light)] bg-[var(--color-primary-dark)] px-4 py-2.5 text-xs font-bold text-[var(--color-surface)] hover:bg-[var(--color-primary-light)] transition-none"
+            className="min-h-11 rounded-xl border border-[var(--color-primary-light)] bg-[var(--color-primary-dark)] px-4 py-2.5 text-xs font-bold text-[var(--color-surface)] hover:bg-[var(--color-primary-light)] transition-none"
           >
             {allExpanded ? 'Collapse All' : 'Expand All'}
           </button>

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import { getScaledPriceZwg } from '@/lib/boqPricing';
 import { LOCATION_PROCEDURE_RULES, SoilType } from '@/lib/buildFlowRules';
 import { calculateBoqHealth, type BoqHealthCategoryInput, type BoqHealthResult } from '@/lib/boqHealth';
 import { STAGE_COMPLIANCE_REQUIREMENTS } from '@/lib/compliance';
@@ -8,7 +9,7 @@ import type { FinishLevel } from '@/lib/calculations';
 import type { RoofCovering, RoofShape } from '@/lib/calculations/roofingOptions';
 import { OWN_FIGURE_NOTE, type ResidentialDensity } from '@/lib/projectFees';
 import { DEFAULT_HOUSE_EXTRAS, type HouseExtras } from '@/lib/houseExtras';
-import { cleanLaborRates, isLaborCategory, type LaborRates } from '@/lib/calculations/laborSubstages';
+import { cleanLaborRates, isLaborCategory, isTradeLaborLine, type LaborRates } from '@/lib/calculations/laborSubstages';
 import type { RoomInstance } from '@/app/boq/new/components/room-builder/types';
 
 export type SiteSlopeType = 'flat' | 'gentle' | 'moderate' | 'steep';
@@ -96,6 +97,49 @@ export interface BOQItem {
   isEnablementCost?: boolean;
 }
 
+export const QUOTE_PENDING = 'Add from your quote';
+
+// Notes survive a project save. Keep the calculation text intact so the
+// estimator can still match two uses of the same material after a rate edit.
+export function calculationNote(description = ''): string {
+  // Extras include their own prompt. Keep the reason and show one prompt
+  // only while the rate is outstanding.
+  const base = description.replace(/^Add your quote — no published/, 'No published');
+  for (const note of [QUOTE_PENDING, OWN_FIGURE_NOTE]) {
+    if (base === note) return '';
+    if (base.endsWith(`\n${note}`)) return base.slice(0, -note.length - 1);
+  }
+  return base;
+}
+
+export function needsQuote(item: BOQItem): boolean {
+  return item.actualPriceUsd === 0 && !item.description?.endsWith(OWN_FIGURE_NOTE) && !isTradeLaborLine(item.materialId);
+}
+
+export function isContingency(item: BOQItem): boolean {
+  // Older drafts used one shared material ID per stage.
+  return item.materialId.startsWith('contingency-') || item.materialId === `${item.category}-allowance`;
+}
+
+export function quoteDescription(item: BOQItem | undefined, note: typeof QUOTE_PENDING | typeof OWN_FIGURE_NOTE) {
+  if (!item || isContingency(item) || item.materialId.startsWith('project-fee-')) return note;
+  if (isTradeLaborLine(item.materialId)) return item.description;
+  const base = calculationNote(item.description);
+  return base ? `${base}\n${note}` : note;
+}
+
+export function quotedRate(price: number | null, item?: BOQItem) {
+  const usd = price ?? 0;
+  return {
+    actualPriceUsd: usd,
+    actualPriceZwg: item && !item.materialId.startsWith('project-fee-')
+      ? getScaledPriceZwg(usd, item.averagePriceUsd, item.averagePriceZwg, 30)
+      : usd * 30,
+    description: quoteDescription(item, price === null ? QUOTE_PENDING : OWN_FIGURE_NOTE),
+    isOverridden: true,
+  };
+}
+
 export interface MilestoneData {
   id: BoqMilestoneId;
   label?: string;
@@ -160,7 +204,7 @@ interface BoqWizardState {
   milestonesState: MilestoneData[];
   setMilestonesState: (milestones: MilestoneData[]) => void;
   updateMilestoneItemQuantity: (milestoneId: string, itemId: string, quantity: number) => void;
-  updateMilestoneItem: (milestoneId: string, itemId: string, updates: Partial<BOQItem>) => void;
+  updateMilestoneItem: (milestoneId: string, itemId: string, updates: Omit<Partial<BOQItem>, 'actualPriceUsd'> & { actualPriceUsd?: number | null }) => void;
   removeMilestoneItem: (milestoneId: string, itemId: string) => void;
   addMilestoneItem: (milestoneId: string, item: BOQItem) => void;
   toggleMilestoneExpanded: (milestoneId: string) => void;
@@ -412,10 +456,10 @@ export const useBoqWizardStore = create<BoqWizardState>()(
           ...milestone,
           items: milestone.items.map((item) => {
             if (item.id !== itemId) return item;
-            // A typed-in fee replaces the tariff figure. Its note says so, and
-            // is saved with it, so a reload or a new floor area keeps it.
-            const ownFee = milestoneId === 'project_fees' && updates.actualPriceUsd !== undefined && updates.actualPriceUsd !== item.actualPriceUsd;
-            return { ...item, ...updates, ...(ownFee ? { description: OWN_FIGURE_NOTE, isOverridden: true } : {}) };
+            const { actualPriceUsd, ...rest } = updates;
+            if (actualPriceUsd === undefined) return { ...item, ...rest };
+            if (actualPriceUsd !== null && (!Number.isFinite(actualPriceUsd) || actualPriceUsd < 0)) return item;
+            return { ...item, ...rest, ...quotedRate(actualPriceUsd, item) };
           }),
         }
         : milestone

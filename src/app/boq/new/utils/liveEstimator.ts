@@ -7,6 +7,11 @@ import { boundaryLengthForStand } from '@/lib/calculations';
 import type { DetailedRoom, GeneratedBOQItem, ProjectScope as VisionProjectScope } from '@/lib/vision/types';
 import {
   BOQ_MILESTONE_IDS,
+  calculationNote,
+  isContingency,
+  needsQuote,
+  QUOTE_PENDING,
+  quoteDescription,
   type BOQItem,
   type BoqMilestoneId,
   type LaborPreference,
@@ -128,7 +133,7 @@ function normalizeCategory(value: string): BoqMilestoneId {
 }
 
 function itemKey(category: BoqMilestoneId, materialId: string, unit: string, description: string, isEnablement: boolean): string {
-  return [category, materialId, unit, description, isEnablement ? '1' : '0'].join('|');
+  return [category, materialId, unit, calculationNote(description), isEnablement ? '1' : '0'].join('|');
 }
 
 function makeAutoId(key: string): string {
@@ -418,6 +423,7 @@ export function buildLiveMilestones(params: BuildLiveMilestonesParams): Mileston
       const ownFigure = existing && (
         existing.isOverridden ||
         existing.description === OWN_FIGURE_NOTE ||
+        existing.description === QUOTE_PENDING ||
         (!isTariffPriced(existing) && existing.actualPriceUsd > 0)
       );
       const fee = ownFigure ? existing : { ...item, id: existing?.id || item.id };
@@ -451,6 +457,7 @@ export function buildLiveMilestones(params: BuildLiveMilestonesParams): Mileston
       ? matchedExisting.quantity
       : item.quantity;
 
+    const priced = isTradeLaborLine(item.materialId) ? item : matchedExisting ?? item;
     const finalizedItem: BOQItem = {
       ...item,
       id: matchedExisting?.id || makeAutoId(key),
@@ -459,8 +466,9 @@ export function buildLiveMilestones(params: BuildLiveMilestonesParams): Mileston
       isOverridden: matchedExisting?.isOverridden || false,
       // Labour is recalculated below from the current materials and rates.
       // Retaining yesterday's generated amount would ignore a changed rate.
-      actualPriceUsd: isTradeLaborLine(item.materialId) ? item.actualPriceUsd : matchedExisting?.actualPriceUsd ?? item.actualPriceUsd,
-      actualPriceZwg: isTradeLaborLine(item.materialId) ? item.actualPriceZwg : matchedExisting?.actualPriceZwg ?? item.actualPriceZwg,
+      actualPriceUsd: priced.actualPriceUsd,
+      actualPriceZwg: priced.actualPriceZwg,
+      description: needsQuote(priced) ? quoteDescription(priced, QUOTE_PENDING) : priced.description,
     };
 
     const current = outputByMilestone.get(category) || [];
@@ -497,13 +505,13 @@ export function buildLiveMilestones(params: BuildLiveMilestonesParams): Mileston
   if (laborType === 'materials_labor') {
     const materialItems = [...outputByMilestone].flatMap(([stage, stageItems]) =>
       stage === 'labor' || stage === 'project_fees' ? [] : stageItems
-        // Labour someone added to a stage is not material to charge labour on.
-        .filter((item) => !isLaborCategory(item.category) && !item.materialId.startsWith('labor-'))
+        // Neither hand-added labour nor a contingency buys materials for a trade.
+        .filter((item) => !isLaborCategory(item.category) && !item.materialId.startsWith('labor-') && !isContingency(item))
         .map((item) => ({
         category: stage,
         materialId: item.materialId,
         materialName: item.materialName,
-        calculationNote: item.description,
+        calculationNote: calculationNote(item.description),
         unit: item.unit,
         quantity: item.quantity || 0,
         totalUsd: (item.quantity || 0) * item.actualPriceUsd,
