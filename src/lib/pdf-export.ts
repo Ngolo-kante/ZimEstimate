@@ -2,6 +2,7 @@ import { priceQuickEstimate } from '@/lib/quick-projects/engine/boqEngine';
 import type { BOQItem as QuickLine, LaborConfig } from '@/lib/quick-projects/engine/types';
 import { isLaborCategory } from '@/lib/calculations/laborSubstages';
 import { groupBoqByStage } from '@/lib/boqPresentation';
+import { formatQuantity } from '@/lib/format';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Project, BOQItem } from './database.types';
@@ -497,6 +498,7 @@ interface VisionBOQData {
     source?: string;
     location?: string;
     totalArea: number;
+    areaDetails?: string;
     items: Array<{
         material_name: string;
         /** Lets the cost split tell an extra's labour line from its materials. */
@@ -629,8 +631,11 @@ function buildBOQDocument(data: VisionBOQData, currency: 'USD' | 'ZWG'): jsPDF {
         yPos += 5;
     }
 
-    doc.text(`Floor Area: ${data.totalArea.toFixed(0)} m²`, margin, yPos);
-    yPos += 5;
+    const areaLines = data.areaDetails
+        ? [`Gross floor area ${formatQuantity(data.totalArea, 'm²')}`, data.areaDetails]
+        : [`Floor Area: ${data.totalArea.toFixed(0)} m²`];
+    doc.text(areaLines, margin, yPos);
+    yPos += 5 * areaLines.length;
 
     // Helper to format array values
     const formatConfigValue = (value: string | string[]): string => {

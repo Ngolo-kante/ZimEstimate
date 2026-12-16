@@ -1259,6 +1259,16 @@ function upperFloorAreaFor(groundArea: number, config?: Pick<VisionConfig, 'stor
   return upper && Number.isFinite(upper) && upper > 0 ? upper : groundArea;
 }
 
+/** Room measurements are part of the ground floor, never an extra storey. */
+export function pricedPlanAreas(
+  rooms: { area: number }[],
+  config: Pick<VisionConfig, 'statedFloorAreaM2' | 'storeys' | 'upperFloorAreaM2'>,
+) {
+  const { rooms: roomArea, gross: ground } = planFloorArea(rooms, config);
+  const upper = upperFloorAreaFor(ground, config);
+  return { rooms: roomArea, ground, upper, gross: ground + upper };
+}
+
 /** The upper slab, stair, walls, ring beam and lintels in their original BOQ order. */
 function upperFloorStructureItems(input: {
   area: number;

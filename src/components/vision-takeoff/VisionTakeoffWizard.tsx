@@ -15,7 +15,6 @@ import ConfigurationStep from './steps/ConfigurationStep';
 import CalculationAnimation from './steps/CalculationAnimation';
 import BOQResultsStep, { PENDING_VISION_SAVE_KEY } from './steps/BOQResultsStep';
 import { readEstimateHandoff } from '@/lib/estimateHandoff';
-import { planFloorArea } from '@/lib/calculations';
 import WorkflowProgress from '@/components/boq/WorkflowProgress';
 
 const VISION_STEPS = [
@@ -193,7 +192,7 @@ export default function VisionTakeoffWizard() {
             secondReading={state.analysisResult?.secondReading ?? null}
             statedTotalFromPicture={state.analysisResult?.statedTotalAreaSource === 'ocr'}
             multiStorey={Boolean(state.analysisResult?.multiStorey)}
-            totalArea={wizard.totalArea}
+            totalArea={wizard.areas.rooms}
             onRoomUpdate={wizard.updateRoom}
             onRoomRemove={wizard.removeRoom}
             onRoomAdd={wizard.addRoom}
@@ -235,7 +234,7 @@ export default function VisionTakeoffWizard() {
           <ConfigurationStep
             config={state.config}
             multiStorey={state.analysisResult?.multiStorey}
-            groundFloorAreaM2={Math.round(planFloorArea(state.editedRooms, { statedFloorAreaM2: state.verifiedTotalAreaM2 ?? undefined }).gross * 10) / 10}
+            groundFloorAreaM2={Math.round(wizard.areas.ground * 10) / 10}
             onUpdate={wizard.updateConfig}
             onConfirm={wizard.confirmConfig}
             onBack={() => wizard.goToStep('project_info')}
@@ -248,7 +247,7 @@ export default function VisionTakeoffWizard() {
         {state.step === 'calculating' && (
           <CalculationAnimation
             rooms={state.editedRooms.length}
-            floorAreaM2={planFloorArea(state.editedRooms, { statedFloorAreaM2: state.verifiedTotalAreaM2 ?? undefined }).gross}
+            floorAreaM2={wizard.areas.gross}
             lines={state.generatedBOQ.length}
           />
         )}
@@ -259,7 +258,7 @@ export default function VisionTakeoffWizard() {
             items={state.generatedBOQ}
             totals={wizard.boqTotals}
             projectInfo={state.projectInfo}
-            totalArea={wizard.totalArea}
+            areas={wizard.areas}
             config={state.config}
             editedRooms={state.editedRooms}
             onItemUpdate={wizard.updateBOQItem}

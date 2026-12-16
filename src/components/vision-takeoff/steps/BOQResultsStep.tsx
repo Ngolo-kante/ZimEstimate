@@ -1,6 +1,8 @@
 'use client';
 
 import { isLaborCategory } from '@/lib/calculations/laborSubstages';
+import type { pricedPlanAreas } from '@/lib/calculations';
+import { formatQuantity } from '@/lib/format';
 import { groupBoqByStage } from '@/lib/boqPresentation';
 import { Fragment, useState, useMemo, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
@@ -46,7 +48,7 @@ interface BOQResultsStepProps {
   items: GeneratedBOQItem[];
   totals: { usd: number; zwg: number };
   projectInfo: ProjectInfo;
-  totalArea: number;
+  areas: ReturnType<typeof pricedPlanAreas>;
   config: VisionConfig;
   /** Not displayed here — carried only so a sign-in redirect can restore it. */
   editedRooms: DetectedRoom[];
@@ -117,7 +119,7 @@ export default function BOQResultsStep({
   items,
   totals,
   projectInfo,
-  totalArea,
+  areas,
   config,
   editedRooms,
   onItemUpdate,
@@ -129,6 +131,13 @@ export default function BOQResultsStep({
   const router = useRouter();
   const { isAuthenticated } = useAuth();
   const { formatPrice } = useCurrency();
+  const grossArea = formatQuantity(areas.gross, 'm²');
+  const areaDetails = [
+    `Rooms ${formatQuantity(areas.rooms, 'm²')}`,
+    `Ground floor ${formatQuantity(areas.ground, 'm²')}`,
+    ...(areas.upper > 0 ? [`Upper floor ${formatQuantity(areas.upper, 'm²')}`] : []),
+  ].join(' · ');
+  const totalUsd = formatPrice(totals.usd);
   const geotechDocument = useBoqWizardStore((state) => state.geotechDocument);
   const updateProjectDetails = useBoqWizardStore((state) => state.updateProjectDetails);
   const [editingState, setEditingState] = useState<EditingState>({ itemId: null, field: null, value: '' });
@@ -155,9 +164,9 @@ export default function BOQResultsStep({
       locationCity: projectInfo.location,
       soilType: projectInfo.soilType === 'not_sure' ? '' : projectInfo.soilType,
       siteSlope: projectInfo.siteSlope,
-      floorPlanSize: totalArea.toFixed(0),
+      floorPlanSize: areas.gross.toFixed(0),
     });
-  }, [projectInfo, totalArea, updateProjectDetails]);
+  }, [projectInfo, areas.gross, updateProjectDetails]);
 
   // Group items by category
   const groupedItems = useMemo(() => groupBoqByStage(items), [items]);
@@ -237,7 +246,8 @@ export default function BOQResultsStep({
     const boqData = {
       projectName: projectInfo.name || 'Vision Takeoff Project',
       location: locationLabel,
-      totalArea,
+      totalArea: areas.gross,
+      areaDetails,
       items: items.map((item) => ({
         material_name: item.materialName,
         category: item.category,
@@ -263,10 +273,8 @@ export default function BOQResultsStep({
     const summary = `*${projectInfo.name || 'Vision Takeoff BOQ'}*\n` +
       `Location: ${locationLabel || 'Not specified'}\n` +
       `${profileLabel ? `Site Profile: ${profileLabel}\n` : ''}` +
-      `Floor Area: ${totalArea.toFixed(0)}m²\n\n` +
-      `*Total Estimate:*\n` +
-      `USD: $${totals.usd.toLocaleString()}\n` +
-      `ZWG: $${totals.zwg.toLocaleString()}\n\n` +
+      `Gross floor area ${grossArea}\n${areaDetails}\n\n` +
+      `*Total estimate (USD)* ${totalUsd}\n\n` +
       `Generated with ZimEstimate`;
 
     const encodedText = encodeURIComponent(summary);
@@ -424,7 +432,8 @@ export default function BOQResultsStep({
           <h1>{projectInfo.name || 'Vision Takeoff Results'}</h1>
           {locationLabel && <p className="location">{locationLabel}</p>}
           {profileLabel && <p className="profile">{profileLabel}</p>}
-          <p className="meta">{totalArea.toFixed(0)}m² floor area</p>
+          <p className="meta"><strong>Gross floor area {grossArea} · {totalUsd}</strong></p>
+          <p className="meta">{areaDetails}</p>
         </div>
 
         <div className="header-actions">
@@ -479,7 +488,7 @@ export default function BOQResultsStep({
           )}
           <div className="total-item grand">
             <span className="total-label">Grand Total</span>
-            <span className="total-value">{formatPrice(totals.usd, totals.zwg)}</span>
+            <span className="total-value">{totalUsd}</span>
           </div>
         </div>
         {includesExterior && (
@@ -736,8 +745,9 @@ export default function BOQResultsStep({
         }
 
         .meta {
-          font-size: 0.75rem;
-          color: var(--color-text-muted);
+          font-size: 0.875rem;
+          font-variant-numeric: tabular-nums;
+          color: var(--color-text-secondary);
           margin: var(--spacing-xs) 0 0;
         }
 
@@ -749,7 +759,14 @@ export default function BOQResultsStep({
 
         .header-actions {
           display: flex;
+          flex-wrap: wrap;
           gap: var(--spacing-sm);
+        }
+
+        .header-actions .btn {
+          min-width: 44px;
+          min-height: 44px;
+          justify-content: center;
         }
 
         .btn {

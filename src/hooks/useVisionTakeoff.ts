@@ -13,7 +13,7 @@ import {
   VisionAnalysisResult,
   GeneratedBOQItem,
 } from '@/lib/vision/types';
-import { councilRequiresFullBrickWalls, generateBOQ, laborQuantitiesFor, planFloorArea } from '@/lib/calculations';
+import { councilRequiresFullBrickWalls, generateBOQ, laborQuantitiesFor, planFloorArea, pricedPlanAreas } from '@/lib/calculations';
 import { laborLines } from '@/lib/calculations/laborSubstages';
 import { ADD_LATER_ITEMS } from '@/lib/estimators/addLater';
 import { materials, getBestPrice } from '@/lib/materials';
@@ -124,6 +124,16 @@ function optionalExtrasFor(rooms: DetectedRoom[], walls: DetectedWall[], config:
     return [{ id: entry.id, group: 'house' as const, label: entry.label, why: entry.why, usd: materials + labour }];
   });
   return [...site, ...house];
+}
+
+// A cleared confirmation must override any area from a previous calculation.
+export function planPricingConfig({ config, projectInfo, verifiedTotalAreaM2 }: VisionTakeoffState): VisionConfig {
+  return {
+    ...config,
+    fullBrickInternalWalls: councilRequiresFullBrickWalls(projectInfo?.location),
+    statedFloorAreaM2: verifiedTotalAreaM2 ?? undefined,
+    locationType: projectInfo?.locationType || undefined,
+  };
 }
 
 export function useVisionTakeoff() {
@@ -599,9 +609,9 @@ export function useVisionTakeoff() {
   // Priced only while the person is choosing them, on the settings step.
   const optionalExtras = useMemo(
     () => state.step === 'config'
-      ? optionalExtrasFor(state.editedRooms, state.editedWalls, { ...state.config, fullBrickInternalWalls: councilRequiresFullBrickWalls(state.projectInfo?.location), statedFloorAreaM2: state.verifiedTotalAreaM2 ?? undefined, locationType: state.projectInfo?.locationType || undefined }, state.analysisResult?.windows, state.analysisResult?.doors)
+      ? optionalExtrasFor(state.editedRooms, state.editedWalls, planPricingConfig(state), state.analysisResult?.windows, state.analysisResult?.doors)
       : [],
-    [state.step, state.editedRooms, state.editedWalls, state.config, state.projectInfo?.location, state.analysisResult?.windows, state.analysisResult?.doors, state.verifiedTotalAreaM2, state.projectInfo?.locationType],
+    [state],
   );
 
   const toggleExtra = useCallback((id: string) => {
@@ -625,9 +635,9 @@ export function useVisionTakeoff() {
      up invented numbers for two and a half seconds while nothing happened. */
   const confirmConfig = useCallback(() => {
     setState((prev) => {
-      const config = { ...prev.config, fullBrickInternalWalls: councilRequiresFullBrickWalls(prev.projectInfo?.location), statedFloorAreaM2: prev.verifiedTotalAreaM2 ?? undefined, locationType: prev.projectInfo?.locationType || undefined };
+      const config = planPricingConfig(prev);
       const boqItems = generateBOQ(prev.editedRooms, prev.editedWalls, config, prev.analysisResult?.windows, prev.analysisResult?.doors);
-      return { ...prev, generatedBOQ: addTemporaryEnablementItems(boqItems, prev.config), step: 'calculating' };
+      return { ...prev, config, generatedBOQ: addTemporaryEnablementItems(boqItems, config), step: 'calculating' };
     });
     if (revealTimerRef.current !== null) window.clearTimeout(revealTimerRef.current);
     revealTimerRef.current = window.setTimeout(() => {
@@ -658,6 +668,7 @@ export function useVisionTakeoff() {
       ...prev,
       projectInfo: restored.projectInfo,
       config: restored.config,
+      verifiedTotalAreaM2: restored.config.statedFloorAreaM2 ?? null,
       editedRooms: restored.editedRooms,
       generatedBOQ: restored.generatedBOQ,
       step: 'results',
@@ -700,7 +711,7 @@ export function useVisionTakeoff() {
   // DERIVED VALUES
   // ============================================
 
-  const totalArea = state.editedRooms.reduce((sum, room) => sum + room.area, 0);
+  const areas = pricedPlanAreas(state.editedRooms, planPricingConfig(state));
 
   const boqTotals = state.generatedBOQ.reduce(
     (acc, item) => ({
@@ -736,7 +747,7 @@ export function useVisionTakeoff() {
     updatePlanOpenings,
 
     // Derived values
-    totalArea,
+    areas,
     boqTotals,
     confidence: state.analysisResult?.confidence ?? 0,
     /** The AI readers were busy and the rooms came from the plan's printed labels. */
