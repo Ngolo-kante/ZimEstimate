@@ -3,7 +3,8 @@
 import { savingsGap } from '@/lib/estimators/savingsGap';
 import Switch from '@/components/ui/Switch';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import MainLayout from '@/components/layout/MainLayout';
 import Input from '@/components/ui/Input';
@@ -14,7 +15,7 @@ import { HOUSE_DEFAULTS, HOUSE_PROFILES, HOUSE_BRICKS, HOUSE_BRICK_LABELS, HOUSE
 import { generateBOQFromBasics, ManualBuilderConfig } from '@/lib/calculations';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useToast } from '@/components/ui/Toast';
-import { createProject, saveProjectWithItems } from '@/lib/services/projects';
+import { createHouseBudgetSave, type HouseSaveStatus } from './houseBudgetSave';
 import { setCreatedProjectSnapshot, setOptimisticProjectCard } from '@/lib/projectCreationCache';
 import { createQuickBOQ } from '@/lib/services/quickBoq';
 import FindContractorCTA from '@/components/contractors/FindContractorCTA';
@@ -131,7 +132,7 @@ export function houseBudgetPayload(estimate: StageReachResult, detailedItems: Ge
 
 export default function QuickBudgetPage() {
   const router = useRouter();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   const { success: showSuccess, error: showError, info: showInfo } = useToast();
   // Starts empty: a budget arrives from the link (the home page passes what
   // was typed there) or the person types or taps one. A pre-filled $15,000
@@ -155,7 +156,8 @@ export default function QuickBudgetPage() {
   const [addLater, setAddLater] = useState<AddLaterId[]>([]);
   const [stageStatus, setStageStatus] = useState<Partial<Record<StageId, StageStatus>>>({});
   const [buildProfile, setBuildProfile] = useState<(typeof profileOptions)[number]['id']>(HOUSE_DEFAULTS.profile);
-  const [isSavingProject, setIsSavingProject] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<HouseSaveStatus>('idle');
+  const [houseSave] = useState(() => createHouseBudgetSave(setSaveStatus));
   const [isGeneratingBOQ, setIsGeneratingBOQ] = useState(false);
   // Which budget the user is checking. The house estimator was the only one
   // reachable from here, while the solar and borehole explorers were buried
@@ -375,38 +377,41 @@ export default function QuickBudgetPage() {
 
   const formatUsd = (amount: number) => `$${Math.round(amount).toLocaleString()}`;
 
+  // Use the same inputs that rebuild the estimate after sign-in or sharing.
+  // Re-selecting a stage can regenerate the BOQ without changing those inputs.
+  const estimateKey = new URLSearchParams({
+    budget: String(parsedBudget),
+    area: String(parsedArea),
+    loc: locationType,
+    brick: brickType,
+    roof: roofCovering,
+    shape: roofShape,
+    labour: includeLabor ? '1' : '0',
+    profile: buildProfile,
+    ...(storeys === 2 ? { floors: '2' } : {}),
+    ...stageStatusToParams(stageStatus),
+    ...(addLater.length ? { add: addLater.join(',') } : {}),
+  }).toString();
+
+  // Forget the draft even if the user later undoes an edit or signs back in.
+  useLayoutEffect(() => houseSave.reset, [houseSave, user?.id, estimateKey]);
+
   const handleSaveProject = async () => {
     if (!houseBOQ) {
       showError('Complete valid inputs first to save this estimate.');
       return;
     }
 
-    if (!isAuthenticated) {
-      // Carry the inputs through the sign-in round trip. Without them the user
-      // returns to a reset form and has to rebuild the estimate they just made.
-      const restore = new URLSearchParams({
-        budget: String(parsedBudget),
-        area: String(parsedArea),
-        loc: locationType,
-        brick: brickType,
-        roof: roofCovering,
-        shape: roofShape,
-        labour: includeLabor ? '1' : '0',
-        profile: buildProfile,
-        ...(storeys === 2 ? { floors: '2' } : {}),
-        ...stageStatusToParams(stageStatus),
-        ...(addLater.length ? { add: addLater.join(',') } : {}),
-      });
+    if (!user) {
       showInfo('Please sign in to save this project.');
-      router.push(`/auth/login?redirect=${encodeURIComponent(`/quick-budget?${restore}`)}`);
+      router.push(`/auth/login?redirect=${encodeURIComponent(`/quick-budget?${estimateKey}`)}`);
       return;
     }
 
-    setIsSavingProject(true);
-    try {
-      const projectName = `Quick Budget ${parsedArea}m2`;
-      const { project, error: createError } = await createProject({
-        name: projectName,
+    await houseSave.save(user.id, {
+      estimateKey,
+      project: {
+        name: `Quick Budget ${parsedArea}m2`,
         location: locationLabel,
         ...houseBOQ.project,
         labor_preference: includeLabor ? 'with_labor' : 'materials_only',
@@ -416,36 +421,9 @@ export default function QuickBudgetPage() {
         geotech_report_uploaded_at: null,
         geotech_report_document_id: null,
         geotech_analysis_mode: 'manual',
-      });
-
-      if (createError || !project) {
-        showError(createError?.message || 'Failed to create project.');
-        return;
-      }
-
-      const itemsPayload = houseBOQ.items.map((item, index) => ({
-        material_id: item.materialId,
-        material_name: item.materialName,
-        category: item.category,
-        quantity: item.quantity,
-        unit: item.unit,
-        unit_price_usd: item.unitPriceUsd,
-        unit_price_zwg: item.unitPriceZwg,
-        notes: item.calculationNote,
-        sort_order: index,
-      }));
-
-      const { project: savedProject, items: savedItems, error: saveError } = await saveProjectWithItems(
-        project.id,
-        {},
-        itemsPayload
-      );
-
-      if (saveError || !savedProject) {
-        showError(saveError?.message || 'Project was created, but BOQ items failed to save.');
-        return;
-      }
-
+      },
+      items: houseBOQ.items,
+    }, (savedProject, savedItems) => {
       setOptimisticProjectCard({
         id: savedProject.id,
         name: savedProject.name,
@@ -460,12 +438,7 @@ export default function QuickBudgetPage() {
       showSuccess('Project saved successfully.');
       captureProductEvent('estimate_saved', { estimate: 'house', budget_band: getBudgetBand(parsedBudget) });
       router.push(`/projects?saved=${savedProject.id}`);
-    } catch (error) {
-      console.error(error);
-      showError('Failed to save project.');
-    } finally {
-      setIsSavingProject(false);
-    }
+    });
   };
 
   const handleShare = async () => {
@@ -484,26 +457,7 @@ export default function QuickBudgetPage() {
       ...(stageEstimate.reachableStageId ? [`Likely Reach: ${stageEstimate.reachableStageLabel}`] : []),
     ].join('\n');
 
-    /* A link that rebuilds this estimate. It used to be window.location.href —
-       the page's address with none of what was typed in it — so whoever
-       opened the WhatsApp message got the default $15,000 estimate, not the
-       one being shown to them. These are the parameters the page already
-       restores on load. */
-    const link = `${window.location.origin}/quick-budget?${new URLSearchParams({
-      budget: String(parsedBudget),
-      area: String(parsedArea),
-      loc: locationType,
-      brick: brickType,
-      roof: roofCovering,
-      shape: roofShape,
-      labour: includeLabor ? '1' : '0',
-      profile: buildProfile,
-      ...(storeys === 2 ? { floors: '2' } : {}),
-      ...stageStatusToParams(stageStatus),
-      ...(addLater.length ? { add: addLater.join(',') } : {}),
-      // Marks an arrival from a share, so it can be counted when opened.
-      src: 'share',
-    }).toString()}`;
+    const link = `${window.location.origin}/quick-budget?${estimateKey}&src=share`;
 
     try {
       if (navigator.share) {
@@ -1058,15 +1012,32 @@ export default function QuickBudgetPage() {
                     Sharing keeps your current selections.
                   </p>
                 )}
+                {saveStatus === 'retry' && (
+                  <p className="boq-scope" role="alert">
+                    Your draft was created, but we couldn’t confirm the BOQ was saved.
+                    Retry to save the BOQ to the same draft. Editing the estimate starts a new project.
+                  </p>
+                )}
+                {saveStatus === 'uncertain' && (
+                  <div className="boq-scope" role="alert">
+                    We couldn’t confirm whether your draft was created. Check Projects in a new tab
+                    before saving again to avoid a duplicate.
+                    <br />
+                    <Link href="/projects" target="_blank" rel="noopener noreferrer" onClick={houseSave.reset}>
+                      Check Projects
+                    </Link>
+                  </div>
+                )}
                 <div className="actions">
                   <Button
                     variant="primary"
                     className="save-budget-action"
                     icon={<FloppyDisk size={16} />}
                     onClick={handleSaveProject}
-                    loading={isSavingProject}
+                    loading={saveStatus === 'saving'}
+                    disabled={saveStatus === 'uncertain' || saveStatus === 'saved'}
                   >
-                    Save Project
+                    {saveStatus === 'retry' ? 'Retry' : 'Save Project'}
                   </Button>
                   <Button variant="secondary" icon={<ShareNetwork size={16} />} onClick={handleShare}>
                     Share
@@ -1703,6 +1674,13 @@ export default function QuickBudgetPage() {
           color: var(--color-detail);
         }
         .boq-scope { margin: 12px 0; font-size: 14px; line-height: 1.5; }
+        .boq-scope :global(a) {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+          color: var(--color-link);
+          text-decoration: underline;
+        }
         .boq-scope strong { font-variant-numeric: tabular-nums; }
         .comparison { padding: 4px 0 16px; font-size: 14px; overflow-wrap: anywhere; }
         .comparison-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
