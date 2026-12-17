@@ -6,6 +6,7 @@ import PreConstructionChecklist from '@/app/boq/new/components/PreConstructionCh
 import CertificateTracker from '@/app/boq/new/components/CertificateTracker';
 import DocumentsTab from '@/components/projects/DocumentsTab';
 import Button from '@/components/ui/Button';
+import { useBoqWizardStore, type BoqReview } from '@/store/boqWizardStore';
 import styles from './ReviewWorkspace.module.css';
 
 interface ReviewWorkspaceProps {
@@ -15,9 +16,31 @@ interface ReviewWorkspaceProps {
   primary: ReactNode;
   /** Save / Share / Download, shown above the BOQ so they are the first thing on the page. */
   actions?: ReactNode;
+  planReview?: BoqReview & { locationType: string };
   projectId?: string;
   onSave?: () => void;
   isSaving?: boolean;
+}
+
+function Compliance({ review, locationType }: { review: BoqReview; locationType: string }) {
+  return (
+    <>
+      <PreConstructionChecklist
+        locationType={locationType}
+        preConstructionChecks={review.preConstructionChecks}
+        togglePreConstructionCheck={review.togglePreConstructionCheck}
+      />
+      <CertificateTracker
+        certificateTracker={review.certificateTracker}
+        setCertificateStatus={review.setCertificateStatus}
+      />
+    </>
+  );
+}
+
+function ManualCompliance() {
+  const draft = useBoqWizardStore();
+  return <Compliance review={draft} locationType={draft.projectDetails.locationType} />;
 }
 
 /**
@@ -26,7 +49,7 @@ interface ReviewWorkspaceProps {
  * the header, which gave three secondary destinations the same weight as the
  * estimate itself and pushed the Save row to the bottom of a long page.
  */
-export default function ReviewWorkspace({ title, description, sourceLabel, primary, actions, projectId, onSave, isSaving }: ReviewWorkspaceProps) {
+export default function ReviewWorkspace({ title, description, sourceLabel, primary, actions, planReview, projectId, onSave, isSaving }: ReviewWorkspaceProps) {
   // Rendered only once opened: DocumentsTab fetches the project's files on
   // mount, and nobody who leaves the section closed needs that request.
   const [documentsOpened, setDocumentsOpened] = useState(false);
@@ -53,8 +76,9 @@ export default function ReviewWorkspace({ title, description, sourceLabel, prima
             <CaretDown size={16} weight="bold" aria-hidden="true" />
           </summary>
           <div className={styles.panel}>
-            <PreConstructionChecklist />
-            <CertificateTracker />
+            {planReview
+              ? <Compliance review={planReview} locationType={planReview.locationType} />
+              : <ManualCompliance />}
           </div>
         </details>
         <details className={styles.disclosure} onToggle={(event) => { if (event.currentTarget.open) setDocumentsOpened(true); }}>

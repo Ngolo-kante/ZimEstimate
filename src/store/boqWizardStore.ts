@@ -163,7 +163,18 @@ export interface GeotechDocumentSummary {
   createdAt: string;
 }
 
-interface BoqWizardState {
+interface ReviewData {
+  geotechDocument: GeotechDocumentSummary | null;
+  preConstructionChecks: Record<string, boolean>;
+  certificateTracker: Record<string, CertificateStatus>;
+}
+
+export interface BoqReview extends ReviewData {
+  togglePreConstructionCheck: (ruleId: string) => void;
+  setCertificateStatus: (certId: string, status: CertificateStatus) => void;
+}
+
+interface BoqWizardState extends BoqReview {
   // Project details
   projectDetails: ProjectDetailsState;
   updateProjectDetails: (updates: Partial<ProjectDetailsState>) => void;
@@ -224,18 +235,11 @@ interface BoqWizardState {
   };
   updateSepticDimensions: (dimensions: Partial<BoqWizardState['septicDimensions']>) => void;
 
-  // Documents
-  geotechDocument: GeotechDocumentSummary | null;
+  setGeotechDocument: (doc: GeotechDocumentSummary | null) => void;
+
   /** Per-field validation errors from the last blocked step, keyed by field name. */
   validationErrors: Record<string, string>;
-  setGeotechDocument: (doc: GeotechDocumentSummary | null) => void;
   setValidationErrors: (errors: Record<string, string>) => void;
-
-  // Compliance
-  preConstructionChecks: Record<string, boolean>;
-  togglePreConstructionCheck: (ruleId: string) => void;
-  certificateTracker: Record<string, CertificateStatus>;
-  setCertificateStatus: (certId: string, status: CertificateStatus) => void;
 
   // Computed selectors
   getVisibleMilestones: () => MilestoneData[];
@@ -298,6 +302,31 @@ const defaultCertificateTracker = STAGE_COMPLIANCE_REQUIREMENTS.reduce<Record<st
   return acc;
 }, {});
 
+// Both builders start from the same defaults, but only the manual draft persists.
+export function initialReview(): ReviewData {
+  return {
+    geotechDocument: null,
+    preConstructionChecks: { ...defaultPreConstructionChecks },
+    certificateTracker: { ...defaultCertificateTracker },
+  };
+}
+
+export function reviewActions(update: (change: (state: ReviewData) => ReviewData) => void) {
+  return {
+    togglePreConstructionCheck: (ruleId: string) => update((state) => ({
+      ...state,
+      preConstructionChecks: {
+        ...state.preConstructionChecks,
+        [ruleId]: !state.preConstructionChecks[ruleId],
+      },
+    })),
+    setCertificateStatus: (certId: string, status: CertificateStatus) => update((state) => ({
+      ...state,
+      certificateTracker: { ...state.certificateTracker, [certId]: status },
+    })),
+  };
+}
+
 function getInitialState(): Omit<BoqWizardState,
   | 'updateProjectDetails'
   | 'setCurrentStep'
@@ -351,10 +380,8 @@ function getInitialState(): Omit<BoqWizardState,
       height: '2',
       unitPriceUsd: '95',
     },
-    geotechDocument: null,
+    ...initialReview(),
     validationErrors: {},
-    preConstructionChecks: { ...defaultPreConstructionChecks },
-    certificateTracker: { ...defaultCertificateTracker },
   };
 }
 
@@ -538,19 +565,7 @@ export const useBoqWizardStore = create<BoqWizardState>()(
 
   setValidationErrors: (errors) => set({ validationErrors: errors }),
 
-  togglePreConstructionCheck: (ruleId) => set((state) => ({
-    preConstructionChecks: {
-      ...state.preConstructionChecks,
-      [ruleId]: !state.preConstructionChecks[ruleId],
-    },
-  })),
-
-  setCertificateStatus: (certId, status) => set((state) => ({
-    certificateTracker: {
-      ...state.certificateTracker,
-      [certId]: status,
-    },
-  })),
+  ...reviewActions(set),
 
   getVisibleMilestones: () => {
     const state = get();

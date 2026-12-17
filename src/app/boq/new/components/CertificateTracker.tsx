@@ -1,13 +1,13 @@
 'use client';
 
 import { CERTIFICATE_STATUS_META, STAGE_COMPLIANCE_REQUIREMENTS } from '@/lib/compliance';
-import { useBoqWizardStore, type CertificateStatus } from '@/store/boqWizardStore';
+import type { BoqReview, CertificateStatus } from '@/store/boqWizardStore';
 
 const STATUS_OPTIONS: CertificateStatus[] = ['pending', 'in_progress', 'done'];
 
-export default function CertificateTracker() {
-  const { certificateTracker, setCertificateStatus } = useBoqWizardStore();
+type CertificateTrackerProps = Pick<BoqReview, 'certificateTracker' | 'setCertificateStatus'>;
 
+export default function CertificateTracker({ certificateTracker, setCertificateStatus }: CertificateTrackerProps) {
   return (
     <section className="rounded-xl border border-[var(--pw-line-slate-200)] bg-[var(--pw-fill-white)] p-4">
       <h3 className="text-sm font-semibold text-[var(--pw-ink-slate-900)]">Certificate Tracker</h3>
@@ -32,9 +32,10 @@ export default function CertificateTracker() {
                     {statusMeta.label}
                   </span>
                   <select
+                    aria-label={requirement.label}
                     value={status}
                     onChange={(event) => setCertificateStatus(requirement.id, event.target.value as CertificateStatus)}
-                    className="rounded-lg border border-[var(--pw-line-slate-300)] bg-[var(--pw-fill-white)] px-2 py-1 text-xs"
+                    className="min-h-11 rounded-lg border border-[var(--pw-line-slate-300)] bg-[var(--pw-fill-white)] px-2 py-1 text-base"
                   >
                     {STATUS_OPTIONS.map((option) => (
                       <option key={option} value={option}>

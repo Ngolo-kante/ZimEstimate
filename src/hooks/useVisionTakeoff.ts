@@ -23,7 +23,7 @@ import { captureProductEvent } from '@/lib/productAnalytics';
 import { analyzePlanFile, withTimeLimit, type AnalysisPhase } from '@/lib/vision/analyzePlan';
 import { PlanReadFailure, type PlanFailureCode, type PlanPartial, type RecoveryAction, type WrongSheet } from '@/lib/vision/planFailure';
 import { manualBuilderPatch } from '@/lib/vision/planFallback';
-import { useBoqWizardStore } from '@/store/boqWizardStore';
+import { initialReview, reviewActions, useBoqWizardStore } from '@/store/boqWizardStore';
 
 /** A read that failed, with what is needed to offer a way forward. */
 export type PlanFailure = { code: PlanFailureCode; message: string; sheet?: WrongSheet; partial?: PlanPartial };
@@ -139,6 +139,8 @@ export function planPricingConfig({ config, projectInfo, verifiedTotalAreaM2 }: 
 export function useVisionTakeoff() {
   const router = useRouter();
   const [state, setState] = useState<VisionTakeoffState>(INITIAL_STATE);
+  // Results unmount on Back. Keep compliance with the plan until it is discarded.
+  const [review, setReview] = useState(initialReview);
   const analysisControllerRef = useRef<AbortController | null>(null);
   const [planHistory, setPlanHistory] = useState<{ past: PlanSnapshot[]; future: PlanSnapshot[] }>({ past: [], future: [] });
   const [planRevision, setPlanRevision] = useState(0);
@@ -189,6 +191,7 @@ export function useVisionTakeoff() {
   const reset = useCallback(() => {
     analysisControllerRef.current?.abort();
     setState(INITIAL_STATE);
+    setReview(initialReview);
     setPlanHistory({ past: [], future: [] });
     setPlanRevision(0);
     setRescanCandidate(null);
@@ -280,8 +283,10 @@ export function useVisionTakeoff() {
 
   const clearFile = useCallback(() => {
     analysisControllerRef.current?.abort();
+    setReview(initialReview);
     setState((prev) => ({
       ...prev,
+      // Project details are the person's own entries, not read from the plan.
       uploadedFile: null,
       previewUrl: null,
       analysisResult: null,
@@ -744,6 +749,7 @@ export function useVisionTakeoff() {
     toggleExtra,
     // State
     state,
+    review: { ...review, ...reviewActions(setReview) },
 
     updatePlanOpenings,
 

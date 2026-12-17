@@ -31,11 +31,12 @@ import {
 } from '@phosphor-icons/react';
 import { GeneratedBOQItem, ProjectInfo, VisionConfig, DetectedRoom, normalizeConfigToArrays } from '@/lib/vision/types';
 import ReviewWorkspace from '@/components/boq/ReviewWorkspace';
-import { useBoqWizardStore } from '@/store/boqWizardStore';
+import type { BoqReview } from '@/store/boqWizardStore';
 import { loadPdfExport, PDF_LOAD_ERROR } from '@/lib/loadPdfExport';
 import { newVisionSave, visionAuthUrl, writeVisionSave, type PendingVisionSave } from '@/lib/vision/pendingSave';
 
 interface BOQResultsStepProps {
+  review: BoqReview;
   items: GeneratedBOQItem[];
   totals: { usd: number; zwg: number };
   projectInfo: ProjectInfo;
@@ -123,6 +124,7 @@ export function planScopeForSave(config: VisionConfig): Pick<Parameters<typeof c
 }
 
 export default function BOQResultsStep({
+  review,
   items,
   totals,
   projectInfo,
@@ -148,8 +150,7 @@ export default function BOQResultsStep({
     ...(areas.upper > 0 ? [`Upper floor ${formatQuantity(areas.upper, 'm²')}`] : []),
   ].join(' · ');
   const totalUsd = formatPrice(totals.usd);
-  const geotechDocument = useBoqWizardStore((state) => state.geotechDocument);
-  const updateProjectDetails = useBoqWizardStore((state) => state.updateProjectDetails);
+  const { geotechDocument } = review;
   const editor = useRef<HTMLDivElement>(null);
   const [editingState, setEditingState] = useState<EditingState>({ itemId: null, field: null, value: '' });
   // isEdited also covers quantity, name and unit changes. Track only rate edits here.
@@ -176,22 +177,6 @@ export default function BOQResultsStep({
     ].filter(Boolean);
     return parts.join(' | ');
   }, [projectInfo.siteSlope, projectInfo.soilType]);
-
-  useEffect(() => {
-    try {
-      updateProjectDetails({
-        name: projectInfo.name,
-        locationType: projectInfo.locationType,
-        locationCity: projectInfo.location,
-        soilType: projectInfo.soilType === 'not_sure' ? '' : projectInfo.soilType,
-        siteSlope: projectInfo.siteSlope,
-        floorPlanSize: areas.gross.toFixed(0),
-      });
-    } catch {
-      // This also writes the manual builder's local cache. A full quota must
-      // not close these results before the person can save or export them.
-    }
-  }, [projectInfo, areas.gross, updateProjectDetails]);
 
   // Group items by category
   const groupedItems = useMemo(() => groupBoqByStage(items), [items]);
@@ -498,6 +483,7 @@ export default function BOQResultsStep({
       )}
 
       <ReviewWorkspace
+        planReview={{ ...review, locationType: projectInfo.locationType }}
         onSave={handleSave}
         isSaving={isSaving}
         sourceLabel="Generated from floor plan"

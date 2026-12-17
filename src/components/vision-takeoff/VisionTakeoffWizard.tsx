@@ -251,6 +251,7 @@ export default function VisionTakeoffWizard() {
         {/* BOQ Results */}
         {state.step === 'results' && (
           <BOQResultsStep
+            review={wizard.review}
             items={state.generatedBOQ}
             totals={wizard.boqTotals}
             projectInfo={state.projectInfo}
