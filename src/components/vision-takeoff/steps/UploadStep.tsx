@@ -142,7 +142,7 @@ export default function UploadStep({ onFileSelect, error, onDismissError }: Uplo
           <li><strong>A PDF from your architect reads best.</strong> We use room names on the first 30 pages to pick the floor plan automatically. If we find no room names, we start with page 1. Select <strong>Choose another page</strong> during review to switch.</li>
           <li><strong>For a screenshot or photo</strong>, fill the frame with the plan and make sure the room sizes can be read.</li>
         </ul>
-        <p className="no-plan">No plan to hand? <Link href="/boq/new?method=manual">Build the estimate from the floor area</Link>.</p>
+        <p className="no-plan">No plan to hand? <Link href="/boq/new?method=manual" prefetch={false}>Build the estimate from the floor area</Link>.</p>
       </div>
 
       <style jsx>{`

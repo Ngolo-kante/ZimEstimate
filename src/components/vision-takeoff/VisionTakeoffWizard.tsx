@@ -8,15 +8,17 @@ import { motion, useReducedMotion } from 'framer-motion';
 import UploadStep from './steps/UploadStep';
 import PlanRecovery from './steps/PlanRecovery';
 import AnalysisProgress from './steps/AnalysisProgress';
-import FloorPlanEditor from './FloorPlanEditor/FloorPlanEditor';
+import { deferStep, focusStepHeading } from './StepLoadBoundary';
 import PdfPageChooser from './PdfPageChooser';
 import ProjectInfoStep from './steps/ProjectInfoStep';
-import ConfigurationStep from './steps/ConfigurationStep';
 import CalculationAnimation from './steps/CalculationAnimation';
-import BOQResultsStep from './steps/BOQResultsStep';
 import { clearVisionSave, pruneVisionSaves, resumeVisionSave, type PendingVisionSave } from '@/lib/vision/pendingSave';
 import { readEstimateHandoff } from '@/lib/estimateHandoff';
 import WorkflowProgress from '@/components/boq/WorkflowProgress';
+
+const FloorPlanEditor = deferStep('the room editor', 'Back to upload', () => import('./FloorPlanEditor/FloorPlanEditor'));
+const ConfigurationStep = deferStep('material choices', 'Back to project details', () => import('./steps/ConfigurationStep'));
+const BOQResultsStep = deferStep('your estimate', 'Back to materials', () => import('./steps/BOQResultsStep'));
 
 const VISION_STEPS = [
   { id: 'upload', label: 'Upload plan' },
@@ -57,11 +59,8 @@ export default function VisionTakeoffWizard() {
   useEffect(() => {
     if (firstScreen.current) { firstScreen.current = false; return; }
     window.scrollTo({ top: 0, behavior: 'auto' });
-    const heading = contentRef.current?.querySelector<HTMLElement>('h1');
-    if (heading) {
-      if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
-      heading.focus({ preventScroll: true });
-    }
+    // Deferred screens focus their own heading when each download settles.
+    if (screen !== 'editing' && screen !== 'config' && screen !== 'results') focusStepHeading(contentRef.current);
   }, [screen]);
 
   const handoffRead = useRef(false);
@@ -113,7 +112,8 @@ export default function VisionTakeoffWizard() {
             <span>Estimate from your plan</span>
             <strong>{state.projectInfo.name || 'Floor plan estimate'}</strong>
           </div>
-          <Link href="/boq/new?method=manual">Use manual builder</Link>
+          {/* The manual builder also imports ReviewWorkspace. Keep it off the upload path. */}
+          <Link href="/boq/new?method=manual" prefetch={false}>Use manual builder</Link>
         </div>
         <WorkflowProgress
           currentStep={progressStep}
@@ -307,6 +307,8 @@ export default function VisionTakeoffWizard() {
           display: flex;
           flex-direction: column;
           gap: 4px;
+          min-width: 0;
+          overflow-wrap: anywhere;
         }
 
         .workflow-title-row span {
@@ -322,6 +324,9 @@ export default function VisionTakeoffWizard() {
 
         .workflow-title-row :global(a) {
           flex: none;
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
           color: var(--pw-ink-3d4a5c);
           font-size: 0.8125rem;
           font-weight: 600;
