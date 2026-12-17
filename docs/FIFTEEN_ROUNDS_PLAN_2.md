@@ -172,3 +172,27 @@ Keep 230/115 mm walls, footings under all walls, a 100 mm slab, hipped roof by d
 - Supply at least three Zimbabwean drawings with confirmed dimensions and one hand take-off to check walls, openings and quantities independently (`docs/RESUME_PLAN.md:26–33,38`).
 - Arrange a real-phone pass from Facebook and TikTok through upload and review, including the keyboard and bottom safe area. Provide a dedicated authenticated CI test account through CI secrets (`docs/RESUME_PLAN.md:39–40`).
 - Decide whether to authorise a database change for duplicate protection when the server creates a project but the phone never receives its ID. The current insert and item save are separate (`src/lib/services/projects.ts:49–65,94–104,385–391`). Rounds 07 and 09 can reuse a known ID only.
+
+## Progress · 17 December 2026
+
+All 15 rounds were built by Codex (GPT-6.3-Astra), reviewed by Claude, and pushed to `unified`.
+
+| Round | Claude's change on review | Commit | Browser check |
+|---|---|---|---|
+| 01 Stage scope from a plan | None | `24e91df` | Roofing only works; exterior needs an extra; Roofing + Services $7,946.28 |
+| 02 Solar keeps chosen equipment | An unpicked default battery the budget cannot buy switches to the one that fits | `1d555fa` | $1,000 default includes 2.56 kWh; picked BYD kept with Switch offer; BOQ $836 hardware |
+| 03 ZWG scans not treated as USD | None | `b181272` | ZWG 300 kept as reference; one $10.25 rate gives USD 20.50; unconfirmed line not compared |
+| 04 Two-storey openings counted once | None (old/new compare: single storey, plans and plaster unchanged) | `c41e3ba` | 125 m² two-storey: 18 lintels; structure $8,958 |
+| 05 Plan results out of the manual draft | Another file keeps the typed name and location | `4b55c77` | Draft A byte-identical after a plan's results and a ticked checklist |
+| 06 Installer's exact solar quote | Labour percent shown without float noise (7%, not 7.000000000000001%) | `4dba959` | $250.75 quote from a link: one install line; page and BOQ $4,618.65 |
+| 07 House budget save retry | None | `6f6f0ee` | Signed-out save carries inputs; signed-in retry in unit tests only |
+| 08 Primary brick and cement shown | None (15 material combinations price identically) | `efddab6` | Farm Brick primary at 375 px; summary lists priced vs alternatives |
+| 09 Scanned BOQ after sign-in | None | `c566c21` | Link holds only an ID; draft keeps name and rate, no photo; signed-in return in unit tests only |
+| 10 Price-update partial failures | Ignore stays available during a retry | `b165cc1` | Unit tests only (signed-in page) |
+| 11 Market trend units and dates | Unitless scraped prices compare with each other | `09f12a0` | Same coverage as live (113 of 144, 1 source); dates show the year |
+| 12 Shared estimates add up | None | `9402c0b` | Unit tests only (signed-in share sheets) |
+| 13 Lazy-load plan editor and results | None | `e7a5566` | Every step loads, heading focused, one analysis, Back works |
+| 14 Previews match equipment | None | `f4c610d` | Battery-only $4,740 / 30.72 kWh; drilling-only $850 / 40 m in text, description and image |
+| 15 PDF page past 30 | None | `49566ab` | 40-page PDF: blank, 0, 1.5, 41 refused; page 35 read once; navy sheet, 44 px controls |
+
+Final checks: lint, type check, 1,264 unit tests and the production build pass.
