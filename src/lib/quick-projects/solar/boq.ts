@@ -123,6 +123,28 @@ export function solarBalanceOfSystemCost(
 /** The share of hardware cost the BOQ adds for installation labour. */
 export const SOLAR_INSTALL_LABOR_PCT = SOLAR_PRICES.install_labor_pct;
 
+export function solarLaborRate(rate = SOLAR_INSTALL_LABOR_PCT): number {
+  return Number.isFinite(rate) ? Math.min(0.4, Math.max(0.05, rate)) : SOLAR_INSTALL_LABOR_PCT;
+}
+
+/** Price the purchased hardware and wiring only. A zero quote is still a quote. */
+export function solarInstallation(
+  hardware: number,
+  enabled: boolean,
+  rate: number,
+  quote: number | null,
+) {
+  if (!enabled) return { cost: 0, pct: 0, isCustom: false };
+  if (quote !== null && Number.isFinite(quote) && quote >= 0) {
+    const cost = Math.round(quote * 100) / 100;
+    return { cost, pct: hardware > 0 ? Math.round(cost / hardware * 100) : 0, isCustom: true };
+  }
+  // Round the base to cents before multiplying so a half-cent rounds up
+  // even when the sum of the individual wiring lines has floating-point noise.
+  const hardwareCents = Math.round(hardware * 100);
+  return { cost: Math.round(hardwareCents * rate) / 100, pct: Math.round(rate * 10000) / 100, isCustom: false };
+}
+
 /** Transport cost the BOQ adds when delivery is included. */
 export const SOLAR_TRANSPORT_COST = SOLAR_PRICES.transport;
 
@@ -180,6 +202,8 @@ export function solarSizingToBOQ(
     include_contingency?: boolean;
     /** Labour as a share of hardware, e.g. 0.15. Defaults to the catalog rate. */
     install_labor_pct?: number;
+    /** A fixed installer quote overrides the rate, including when it is zero. */
+    install_quote_usd?: number;
     /** Which wiring kit to emit. Defaults to the full kit. */
     wiring_kit?: SolarWiringKit;
   }
@@ -245,16 +269,12 @@ export function solarSizingToBOQ(
 
   // ── Installation ──────────────────────────────────────────────────────
   if (answers.include_install) {
-    const hardware = items.filter((i) => !i.owned).reduce((s, i) => s + i.totalCostUsd, 0);
-    /* Honours a rate the user chose (the budget explorer lets them set one), so
-       the saved BOQ charges the labour they were shown rather than the default.
-       Clamped: a rate outside this range is a bad input, not a cheap installer. */
-    const pct =
-      typeof answers.install_labor_pct === 'number' && Number.isFinite(answers.install_labor_pct)
-        ? Math.min(0.4, Math.max(0.05, answers.install_labor_pct))
-        : SOLAR_PRICES.install_labor_pct;
-    const installCost = +(hardware * pct).toFixed(2);
-    items.push(makeItem('sol_install', 'Labor', `Installation labour (${Math.round(pct * 100)}% of hardware)`, 1, 'lump sum', installCost, {
+    const hardware = items.filter((i) => i.included && !i.owned && !i.optional).reduce((s, i) => s + i.totalCostUsd, 0);
+    const { cost, pct, isCustom } = solarInstallation(
+      hardware, answers.include_install, solarLaborRate(answers.install_labor_pct), answers.install_quote_usd ?? null,
+    );
+    const basis = isCustom ? 'fixed quote' : `${pct}% of hardware`;
+    items.push(makeItem('sol_install', 'Labor', `Installation labour (${basis})`, 1, 'lump sum', cost, {
       optional: true,
       notes: `Requires ZERA ${getRequiredZeraTier(systemWatts)} licensed technician for this ${(systemWatts / 1000).toFixed(1)}kW system`,
     }));

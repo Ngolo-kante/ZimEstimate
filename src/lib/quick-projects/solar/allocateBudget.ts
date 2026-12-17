@@ -4,7 +4,7 @@ import {
   type InverterOption,
   type PanelOption,
 } from './catalog';
-import { solarBalanceOfSystemCost, SOLAR_TRANSPORT_COST, type SolarWiringKit } from './boq';
+import { solarBalanceOfSystemCost, solarInstallation, solarLaborRate, SOLAR_TRANSPORT_COST, type SolarWiringKit } from './boq';
 
 /**
  * How the Solar Budget Explorer divides a budget across a system.
@@ -160,12 +160,8 @@ function allocateSystem({
     const panelsCost = panels * panelBrand.pricePerPanel;
     const batteriesCost = batteries * batteryBrand.unitPrice;
     const hardware = inverterCost + batteriesCost + panelsCost;
-    const install = enabledCards.installation
-      ? installCustom !== null && installCustom > 0
-        ? installCustom
-        : Math.round(hardware * laborPct)
-      : 0;
-    return { panelsCost, batteriesCost, hardware, install, total: hardware + install + transportCost };
+    const installation = solarInstallation(hardware, enabledCards.installation, laborPct, installCustom);
+    return { panelsCost, batteriesCost, installation, total: hardware + installation.cost + transportCost };
   };
 
   let priced = priceAll(panelCount, batteryUnits);
@@ -219,19 +215,12 @@ function allocateSystem({
     }
   }
 
-  const installCost = priced.install;
-  const installPct =
-    installCustom !== null && installCustom > 0 && priced.hardware > 0
-      ? Math.round((installCustom / priced.hardware) * 100)
-      : Math.round(laborPct * 100);
-  const isCustom = installCustom !== null && installCustom > 0;
-
   return {
     panels: { count: panelCount, brand: panelBrand, cost: priced.panelsCost },
     inverter: { kva: inv.kva, brand: inverterBrand, cost: inverterCost },
     battery: { units: batteryUnits, brand: batteryBrand, cost: priced.batteriesCost },
     protection: { cost: 0, droppedForBudget: false },
-    installation: { cost: Math.round(installCost), pct: installPct, isCustom },
+    installation: priced.installation,
     transport: { cost: transportCost },
     storageOffer: null,
   };
@@ -271,8 +260,10 @@ function withBestBattery(input: AllocateBudgetInput): BudgetAllocation {
     }, base);
 }
 
-const totalOf = (a: BudgetAllocation) =>
-  a.panels.cost + a.inverter.cost + a.battery.cost + a.protection.cost + a.installation.cost + a.transport.cost;
+export function solarAllocationTotal(a: BudgetAllocation): number {
+  const hardware = a.panels.cost + a.inverter.cost + a.battery.cost + a.protection.cost;
+  return Math.round((hardware + a.installation.cost + a.transport.cost) * 100) / 100;
+}
 
 /**
  * Divides a budget across a solar system, and decides once whether the wiring
@@ -307,8 +298,9 @@ function allocateSelected(input: AllocateBudgetInput): BudgetAllocation {
   const withoutWiring = systemFor(totalBudget);
   if (!enabledCards.protection) return withoutWiring;
 
-  const quoted = installCustom !== null && installCustom > 0;
-  const labourOnKit = enabledCards.installation && !quoted ? 1 + laborPct : 1;
+  // A fixed quote is already reserved by systemFor, even if it is zero.
+  const reserveForKit = (kit: number) =>
+    kit + solarInstallation(kit, enabledCards.installation && installCustom === null, laborPct, null).cost;
   const kitFor = (system: BudgetAllocation) =>
     solarBalanceOfSystemCost(system.panels.count, system.battery.units > 0, wiringKit);
 
@@ -320,20 +312,15 @@ function allocateSelected(input: AllocateBudgetInput): BudgetAllocation {
       const panelCost = panelCount * system.panels.brand.pricePerPanel;
       const kit = solarBalanceOfSystemCost(panelCount, system.battery.units > 0, wiringKit);
       const hardware = panelCost + system.inverter.cost + system.battery.cost + kit;
-      const install = !enabledCards.installation ? 0 : quoted ? (installCustom as number) : Math.round(hardware * laborPct);
       return {
         ...system,
         panels: { ...system.panels, count: panelCount, cost: panelCost },
         protection: { cost: kit, droppedForBudget: false },
-        installation: {
-          ...system.installation,
-          cost: Math.round(install),
-          pct: quoted && hardware > 0 ? Math.round(((installCustom as number) / hardware) * 100) : Math.round(laborPct * 100),
-        },
+        installation: solarInstallation(hardware, enabledCards.installation, laborPct, installCustom),
       };
     };
     let priced = priceWith(panels);
-    while (totalOf(priced) > totalBudget && panels > 0) {
+    while (solarAllocationTotal(priced) > totalBudget && panels > 0) {
       panels -= 1;
       priced = priceWith(panels);
     }
@@ -344,10 +331,10 @@ function allocateSelected(input: AllocateBudgetInput): BudgetAllocation {
   // left after the kit — so settle the reserve in a few passes.
   // Start with the smallest complete kit. The unwired array can be much
   // larger, so reserving all its cable can rule out an affordable battery.
-  let reserve = solarBalanceOfSystemCost(enabledCards.panels ? 1 : 0, enabledCards.battery, wiringKit) * labourOnKit;
+  let reserve = reserveForKit(solarBalanceOfSystemCost(enabledCards.panels ? 1 : 0, enabledCards.battery, wiringKit));
   let sized = systemFor(totalBudget - reserve);
   for (let pass = 0; pass < 3; pass++) {
-    const next = kitFor(sized) * labourOnKit;
+    const next = reserveForKit(kitFor(sized));
     if (Math.abs(next - reserve) < 1) break;
     reserve = next;
     sized = systemFor(totalBudget - reserve);
@@ -355,7 +342,7 @@ function allocateSelected(input: AllocateBudgetInput): BudgetAllocation {
 
   const wired = addWiring(sized);
   const complete =
-    totalOf(wired) <= totalBudget &&
+    solarAllocationTotal(wired) <= totalBudget &&
     (!enabledCards.inverter || wired.inverter.cost > 0) &&
     (!enabledCards.panels || wired.panels.count > 0) &&
     (!enabledCards.battery || wired.battery.units > 0);
@@ -366,7 +353,8 @@ function allocateSelected(input: AllocateBudgetInput): BudgetAllocation {
 
 // Compare finished systems so accepting an offer reproduces the advertised
 // storage even when the cheaper battery frees enough money for the wiring kit.
-export function allocateBudget(input: AllocateBudgetInput): BudgetAllocation {
+export function allocateBudget(options: AllocateBudgetInput): BudgetAllocation {
+  const input = { ...options, laborPct: solarLaborRate(options.laborPct) };
   const chosen = allocateSelected(input);
   if (!input.enabledCards.battery || CHEAPEST_BATTERY.unitPrice >= input.batteryBrand.unitPrice) {
     return chosen;

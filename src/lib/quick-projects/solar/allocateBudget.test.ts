@@ -224,7 +224,7 @@ describe('the solar budget split', () => {
       for (const laborPct of [0.1, 0.15, 0.2]) {
         const result = allocate(3000, { laborPct });
         const hardware = result.panels.cost + result.inverter.cost + result.battery.cost + result.protection.cost;
-        expect(result.installation.cost).toBe(Math.round(hardware * laborPct));
+        expect(result.installation.cost).toBe(Math.round(hardware * 100 * laborPct) / 100);
         expect(result.installation.pct).toBe(Math.round(laborPct * 100));
       }
     });

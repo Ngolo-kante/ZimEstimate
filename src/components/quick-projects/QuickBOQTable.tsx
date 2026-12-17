@@ -80,6 +80,8 @@ export default function QuickBOQTable({
     return next;
   });
   const zwgRate = 27;
+  const hasPrice = (item: BOQItem) =>
+    item.unitCostUsd > 0 || (item.id === 'sol_install' && answers.install_quote_usd === 0);
 
   // ── Mutations ────────────────────────────────────────────────────────────
   const toggleItem = useCallback((id: string) => {
@@ -335,7 +337,7 @@ export default function QuickBOQTable({
                     />
                   </label>
                   <span className="pt-4 pl-1 text-right text-sm font-semibold text-[var(--color-worksheet-strong)] whitespace-nowrap">
-                    {dimmed ? '\u2014' : item.unitCostUsd > 0 ? fmt(item.totalCostUsd, currency, zwgRate) : <span className="text-[var(--color-worksheet-faint)]">No price yet</span>}
+                    {dimmed ? '\u2014' : hasPrice(item) ? fmt(item.totalCostUsd, currency, zwgRate) : <span className="text-[var(--color-worksheet-faint)]">No price yet</span>}
                   </span>
                 </div>
               </li>
@@ -434,7 +436,7 @@ export default function QuickBOQTable({
 
                     {/* Line total */}
                     <td className="whitespace-nowrap font-mono tabular-nums px-4 py-2.5 font-medium text-[var(--color-worksheet-strong)]">
-                      {dimmed ? '\u2014' : item.unitCostUsd > 0 ? fmt(lineTotal, currency, zwgRate) : <span className="text-[var(--color-worksheet-faint)]">No price yet</span>}
+                      {dimmed ? '\u2014' : hasPrice(item) ? fmt(lineTotal, currency, zwgRate) : <span className="text-[var(--color-worksheet-faint)]">No price yet</span>}
                     </td>
 
                     {/* Toggle */}

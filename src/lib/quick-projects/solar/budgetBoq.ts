@@ -40,6 +40,7 @@ export function budgetBoq(
     include_transport: enabledCards.transport,
     include_install: enabledCards.installation,
     include_protection: enabledCards.protection && allocation.protection.cost > 0,
+    install_quote_usd: allocation.installation.isCustom ? allocation.installation.cost : undefined,
     install_labor_pct: allocation.installation.isCustom ? undefined : laborPct,
     wiring_kit: wiringKit,
   } satisfies Parameters<typeof solarSizingToBOQ>[1];

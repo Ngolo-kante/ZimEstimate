@@ -53,11 +53,12 @@ import {
   type SolarWiringKit,
 } from '@/lib/quick-projects/solar/boq';
 import { budgetBoq } from '@/lib/quick-projects/solar/budgetBoq';
-import { allocateBudget, priorityBrands, type Objective } from '@/lib/quick-projects/solar/allocateBudget';
+import { allocateBudget, priorityBrands, solarAllocationTotal, type Objective } from '@/lib/quick-projects/solar/allocateBudget';
 import { BACKUP_LOADS, backupHours, describeBackup } from '@/lib/quick-projects/solar/backupHours';
 import {
   decodeSolarExplorerState,
   encodeSolarExplorerState,
+  parseInstallationQuote,
   SOLAR_CARD_IDS,
   SOLAR_EXPLORER_DEFAULTS,
 } from '@/lib/quick-projects/solar/explorerUrl';
@@ -381,18 +382,9 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
     [sizingInput, bBrand],
   );
 
-  const totalAllocated = allocation ? (
-    allocation.panels.cost +
-    allocation.inverter.cost +
-    allocation.battery.cost +
-    allocation.protection.cost +
-    allocation.installation.cost +
-    allocation.transport.cost
-  ) : 0;
-
-  const remaining = budget === null ? 0 : budget - totalAllocated;
-  // Round the headline figures but show the exact price on each equipment row.
-  const usd = (value: number) => `${formatUsd(value, { wholeDollars: true })}`;
+  const totalAllocated = allocation ? solarAllocationTotal(allocation) : 0;
+  const remaining = budget === null ? 0 : Math.round((budget - totalAllocated) * 100) / 100;
+  const usd = (value: number) => formatUsd(value, { wholeDollars: Number.isInteger(value) });
 
   // Matching pre-built packages — within 10% over budget, sorted by kVA then price
   const matchingPackages = useMemo(() => {
@@ -533,7 +525,11 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
     return (
       <div className="w-full max-w-5xl mx-auto animate-fade-in">
         <button
-          onClick={() => setBoqItems(null)}
+          onClick={() => {
+            // Extra labour added in the editor belongs only to that edited BOQ.
+            setLabor({ ...labor, enabled: false });
+            setBoqItems(null);
+          }}
           className="explorer-back mb-6"
         >
           <CaretLeft size={16} weight="bold" aria-hidden="true" /> Back to Budget Explorer
@@ -632,7 +628,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
       description: !enabledCards.installation
         ? 'Switch on if you are paying an installer, then set their rate'
         : allocation.installation.isCustom
-          ? `Your installer's quote: ${formatUsd(installCustom)}`
+          ? `Your installer's quote: ${formatUsd(allocation.installation.cost)}`
           : `${allocation.installation.pct}% of hardware — tap to change the rate`,
       hasBrandPicker: false,
       hasCustomInput: true,
@@ -692,8 +688,6 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
   };
 
   const fundedCards = cards.filter((card) => card.enabled && card.cost > 0);
-  const allocatedUsd = fundedCards.reduce((sum, card) => sum + card.cost, 0);
-  const remainingUsd = budget - allocatedUsd;
 
   /* Panels, inverter and battery are the three things people are buying, so
      they are the first band and the money goes to them first. Everything else
@@ -972,14 +966,14 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
           )}
 
           {/* Cost split */}
-          {allocatedUsd > 0 && (
+          {totalAllocated > 0 && (
             <div className="explorer-card mb-5 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h4>Where the money goes</h4>
                 <span className="flex items-center gap-2 text-xs text-[var(--color-text-secondary)]">
                   <span className="tabular-nums">
-                    {usd(allocatedUsd)} allocated
-                    {remainingUsd >= 1 && <> · {usd(remainingUsd)} unspent</>}
+                    {usd(totalAllocated)} allocated
+                    {remaining > 0 && <> · {usd(remaining)} unspent</>}
                   </span>
                   <button
                     type="button"
@@ -992,7 +986,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
               </div>
 
               <div className="mt-4">
-                <CostDonut slices={fundedCards.map((card, index) => ({ label: card.label, value: card.cost, color: estimateSeriesColors[index % estimateSeriesColors.length] }))} />
+                <CostDonut format={usd} slices={fundedCards.map((card, index) => ({ label: card.label, value: card.cost, color: estimateSeriesColors[index % estimateSeriesColors.length] }))} />
               </div>
             </div>
           )}
@@ -1276,19 +1270,22 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                                         <input
                                           type="number"
                                           min={0}
-                                          step={50}
-                                          placeholder={`${Math.round(
-                                            (allocation.panels.cost + allocation.inverter.cost + allocation.battery.cost + allocation.protection.cost) * laborPct,
-                                          )} (${Math.round(laborPct * 100)}%)`}
+                                          inputMode="decimal"
+                                          step={0.01}
+                                          placeholder={`${allocation.installation.cost.toFixed(2)} (${allocation.installation.pct}%)`}
                                           value={installCustom ?? ''}
-                                          onChange={(e) => setInstallCustom(e.target.value === '' ? null : Math.max(0, Number(e.target.value)))}
+                                          onChange={(e) => {
+                                            const quote = parseInstallationQuote(e.target.value);
+                                            if (quote !== null || e.target.value === '') setInstallCustom(quote);
+                                          }}
                                           aria-label="Installation quote in USD"
                                           className="min-h-11! min-w-0 flex-1 rounded-xl border border-[var(--color-border)] px-3 py-2 text-base font-semibold text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]/30 focus:border-[var(--color-choice-focus)]"
                                         />
                                         {installCustom !== null && (
                                           <button
                                             onClick={() => setInstallCustom(null)}
-                                            className="text-xs text-[var(--color-link)] hover:underline whitespace-nowrap"
+                                            type="button"
+                                            className="min-h-11 min-w-11 text-xs text-[var(--color-link)] hover:underline whitespace-nowrap"
                                           >
                                             Use the rate
                                           </button>

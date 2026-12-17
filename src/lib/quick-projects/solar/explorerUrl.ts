@@ -1,6 +1,6 @@
 import { BATTERY_BRANDS, INVERTER_BRANDS, PANEL_BRANDS } from './catalog';
 import type { Objective } from './allocateBudget';
-import { SOLAR_INSTALL_LABOR_PCT, type SolarWiringKit } from './boq';
+import { solarLaborRate, SOLAR_INSTALL_LABOR_PCT, type SolarWiringKit } from './boq';
 
 /**
  * The Solar Budget Explorer's choices, as a link.
@@ -72,13 +72,16 @@ export const SOLAR_EXPLORER_DEFAULTS: Omit<SolarExplorerState, 'budget'> = {
 
 const OBJECTIVES: Objective[] = ['economy', 'balanced', 'quality'];
 
-// The same bounds the BOQ clamps to, so a link cannot quote labour the saved
-// estimate would refuse.
-const MIN_LABOR_PCT = 0.05;
-const MAX_LABOR_PCT = 0.4;
-
 // Comfortably above the largest system the catalog can build.
 const MAX_BUDGET = 1_000_000;
+
+/** The field and shared links accept the same dollar amounts, including zero. */
+export function parseInstallationQuote(raw: string | null): number | null {
+  const text = raw?.trim();
+  if (!text || !/^(?:\d+\.?|\d*\.\d{1,2})$/.test(text)) return null;
+  const amount = Number(text);
+  return amount <= MAX_BUDGET ? amount : null;
+}
 
 export function encodeSolarExplorerState(state: SolarExplorerState): URLSearchParams {
   const params = new URLSearchParams();
@@ -88,9 +91,9 @@ export function encodeSolarExplorerState(state: SolarExplorerState): URLSearchPa
   params.set('panel', state.panelBrand);
   params.set('inverter', state.inverterBrand);
   params.set('battery', state.batteryBrand);
-  params.set('labour', String(Math.round(state.laborPct * 100)));
-  if (state.installCustom !== null && state.installCustom > 0) {
-    params.set('quote', String(Math.round(state.installCustom)));
+  params.set('labour', String(Math.round(state.laborPct * 10000) / 100));
+  if (state.installCustom !== null && state.installCustom >= 0) {
+    params.set('quote', String(state.installCustom));
   }
   params.set('parts', SOLAR_CARD_IDS.filter((id) => state.enabledCards[id]).join(','));
   if (!state.redistribute) params.set('split', 'plain');
@@ -124,14 +127,13 @@ export function decodeSolarExplorerState(params: URLSearchParams): Partial<Solar
 
   const labour = positiveNumber(params.get('labour'), 100);
   if (labour !== null) {
-    decoded.laborPct = Math.min(MAX_LABOR_PCT, Math.max(MIN_LABOR_PCT, labour / 100));
+    decoded.laborPct = solarLaborRate(labour / 100);
   }
 
   // A rate with no quote means "use the rate" — said explicitly, so a quote
   // the recipient had typed earlier does not quietly override the link.
-  const quote = positiveNumber(params.get('quote'), MAX_BUDGET);
-  if (quote !== null) decoded.installCustom = Math.round(quote);
-  else if (labour !== null) decoded.installCustom = null;
+  const quote = parseInstallationQuote(params.get('quote'));
+  if (quote !== null || labour !== null) decoded.installCustom = quote;
 
   // An empty "parts=" is a real choice (everything off); a missing one is not.
   const parts = params.get('parts');
