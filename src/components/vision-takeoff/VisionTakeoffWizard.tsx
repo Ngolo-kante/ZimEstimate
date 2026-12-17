@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import Link from 'next/link';
 import { useVisionTakeoff } from '@/hooks/useVisionTakeoff';
 import { useAuth } from '@/components/providers/AuthProvider';
@@ -78,6 +78,11 @@ export default function VisionTakeoffWizard() {
   /** The page chooser is open, for a PDF of several pages. */
   const [choosingPage, setChoosingPage] = useState(false);
   const canChoosePage = state.uploadedFile?.type === 'application/pdf' && (wizard.pdfPage?.pages ?? 1) > 1;
+  const openPageChooser = (event?: MouseEvent<HTMLButtonElement>) => {
+    // Safari may leave focus on the body after a tap. Give the dialog a return target.
+    event?.currentTarget.focus({ preventScroll: true });
+    setChoosingPage(true);
+  };
   const { restoreResults } = wizard;
   const ownerId = user?.id;
   useEffect(() => {
@@ -133,7 +138,13 @@ export default function VisionTakeoffWizard() {
           animate={reduceMotion ? undefined : { opacity: 1, y: 0 }}
           transition={{ duration: 0.2, ease: 'easeOut' }}
         >
-        {/* A read that failed: the file stays, with ways to carry on */}
+        {/* PlanRecovery normally offers another page, except for size errors.
+            A different sheet in the same set can still fit the upload limit. */}
+        {recovering && canChoosePage && wizard.failure?.code === 'too_large' && (
+          <button type="button" className="choose-smaller-page" onClick={openPageChooser}>
+            Choose another page from this PDF
+          </button>
+        )}
         {recovering && wizard.failure && state.uploadedFile && (
           <PlanRecovery
             failure={wizard.failure}
@@ -144,7 +155,7 @@ export default function VisionTakeoffWizard() {
             onMarkRooms={wizard.startManualMarking}
             onEnterArea={wizard.continueInManualBuilder}
             pdfPage={wizard.pdfPage}
-            onChoosePage={canChoosePage ? () => setChoosingPage(true) : undefined}
+            onChoosePage={canChoosePage ? openPageChooser : undefined}
           />
         )}
 
@@ -183,7 +194,7 @@ export default function VisionTakeoffWizard() {
             readFromLabels={wizard.readFromLabels}
             backupReader={Boolean(state.analysisResult?.backupReader)}
             pdfPage={wizard.pdfPage}
-            onChoosePdfPage={canChoosePage ? () => setChoosingPage(true) : undefined}
+            onChoosePdfPage={canChoosePage ? openPageChooser : undefined}
             markedByHand={wizard.markedByHand}
             secondReading={state.analysisResult?.secondReading ?? null}
             statedTotalFromPicture={state.analysisResult?.statedTotalAreaSource === 'ocr'}
@@ -277,11 +288,27 @@ export default function VisionTakeoffWizard() {
           currentPage={wizard.pdfPage.page}
           pages={wizard.pdfPage.pages}
           onClose={() => setChoosingPage(false)}
-          onChoose={(page) => { setChoosingPage(false); wizard.readPdfPage(page); }}
+          onChoose={(page) => {
+            setChoosingPage(false);
+            // Preserve edited rooms on the current page. A failed read can be retried.
+            if (recovering || page !== wizard.pdfPage?.page) wizard.readPdfPage(page);
+          }}
         />
       )}
 
       <style jsx>{`
+        .choose-smaller-page {
+          display: block;
+          margin: 0 auto 16px;
+          min-height: 44px;
+          padding: 8px 16px;
+          border-radius: 8px;
+          background: #1d4ed8;
+          color: white;
+          font-weight: 600;
+          cursor: pointer;
+        }
+
         .vision-takeoff-wizard {
           min-height: calc(100vh - 120px);
           margin: -32px -24px 0;

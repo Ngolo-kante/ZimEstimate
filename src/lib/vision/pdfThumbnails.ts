@@ -1,7 +1,6 @@
 import { floorPlanPageScore } from './planFacts';
 
-/* A drawing set runs to a dozen sheets; past this many the chooser says so
-   rather than keep a phone busy drawing pages nobody will pick. */
+/** Limit the phone's preview work only. Any page can be chosen by number. */
 export const THUMBNAIL_PAGE_LIMIT = 30;
 
 export type PdfThumbnail = {
@@ -23,23 +22,31 @@ export async function drawPdfThumbnails(
   { width, signal, onPage }: { width: number; signal: AbortSignal; onPage: (thumbnail: PdfThumbnail) => void },
 ): Promise<void> {
   const pdfjs = await import('pdfjs-dist');
+  signal.throwIfAborted();
   const data = new Uint8Array(await file.arrayBuffer());
   signal.throwIfAborted();
   const port = new Worker(new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url), { type: 'module' });
-  const worker = pdfjs.PDFWorker.create({ port });
-  const loadingTask = pdfjs.getDocument({ data, worker });
+  let worker: ReturnType<typeof pdfjs.PDFWorker.create> | undefined;
+  let loadingTask: ReturnType<typeof pdfjs.getDocument> | undefined;
+  let cleanedUp = false;
   const cleanup = () => {
-    try { void loadingTask.destroy().catch(() => {}); } finally {
-      try { worker.destroy(); } finally { port.terminate(); }
+    if (cleanedUp) return;
+    cleanedUp = true;
+    try { void loadingTask?.destroy().catch(() => {}); } finally {
+      try { worker?.destroy(); } finally { port.terminate(); }
     }
   };
   signal.addEventListener('abort', cleanup, { once: true });
   try {
+    worker = pdfjs.PDFWorker.create({ port });
+    loadingTask = pdfjs.getDocument({ data, worker });
     const pdf = await loadingTask.promise;
     for (let number = 1; number <= Math.min(pdf.numPages, THUMBNAIL_PAGE_LIMIT); number += 1) {
       signal.throwIfAborted();
       const page = await pdf.getPage(number);
+      signal.throwIfAborted();
       const content = await page.getTextContent().catch(() => null);
+      signal.throwIfAborted();
       const text = content ? content.items.map((item) => ('str' in item ? item.str : '')).join(' ') : '';
       let url: string | null = null;
       try {

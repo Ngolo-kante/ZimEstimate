@@ -124,6 +124,13 @@ async function pageImageWithin(canvas: HTMLCanvasElement, budget: number): Promi
    first few, and reading every page's text costs time on a phone. */
 const PAGES_SEARCHED = 30;
 
+/** An explicit choice spans the entire PDF, including pages without previews. */
+export function parsePdfPage(input: string | number, pages: number): number | null {
+  if (typeof input === 'string' && !/^\d+$/.test(input.trim())) return null;
+  const page = Number(input);
+  return Number.isSafeInteger(page) && page >= 1 && page <= pages ? page : null;
+}
+
 // Prepare the chosen sheet and its printed measurements together. Only the
 // optional JPEG for the editor and image readers may shrink or be omitted.
 async function readPlanPage(
@@ -152,7 +159,7 @@ async function readPlanPage(
     const pdf = await loadingTask.promise;
     signal.throwIfAborted();
     const pages = pdf.numPages;
-    if (wanted !== undefined && (!Number.isInteger(wanted) || wanted < 1 || wanted > pages)) {
+    if (wanted !== undefined && parsePdfPage(wanted, pages) !== wanted) {
       throw new PlanReadFailure('Choose a page in this PDF.', 'unreadable');
     }
     let pageNumber = wanted ?? 1;
@@ -279,7 +286,7 @@ export async function analyzePlanFile(
       if (!formData.has('file')) {
         if (wantedPage !== undefined) {
           if (error instanceof Error && error.name === 'TimeoutError') throw error;
-          throw new PlanReadFailure('We could not separate that page. Export it as a single PDF or image.', 'unreadable');
+          throw new PlanReadFailure('We could not separate that page. Choose another page or use the manual builder.', 'unreadable');
         }
         formData.append('file', file);
         remainingBytes(formData);
