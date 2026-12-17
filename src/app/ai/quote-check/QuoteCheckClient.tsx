@@ -24,15 +24,17 @@ import { prepareImageForUpload } from '@/lib/compressImage';
 import { captureProductEvent } from '@/lib/productAnalytics';
 import type { ScannedBoq } from '@/lib/vision/boq-scan';
 import { catalogueRateLabel } from '@/lib/pricing/verifiedPrices';
-import type { CheckedLine, QuoteCheckSummary, QuoteLine, Verdict } from '@/lib/quotes/marketCheck';
+import {
+  currencyDescription, formatSubtotal, priceSummary, rateDescription, quoteLines, reviewItems, scanCurrency, usdRate, type ReviewItem,
+} from '@/lib/quotes/scanCurrency';
+import type { CheckedLine, QuoteCheckSummary, Verdict } from '@/lib/quotes/marketCheck';
 import { ArrowLeft, UploadSimple, Camera, Trash, CircleNotch, Plus, Scales } from '@phosphor-icons/react';
 
 type Stage = 'upload' | 'reading' | 'lines' | 'checking' | 'result';
 
-interface EditableLine extends QuoteLine {
-  /** Set when the reader was unsure of this line. */
-  unsure?: boolean;
-}
+const blankLine = (): ReviewItem => ({
+  description: '', quantity: 1, unit: '', originalUnitPrice: null, confidence: 100,
+});
 
 const VERDICT_LABEL: Record<Verdict, string> = {
   high: 'Above range',
@@ -52,7 +54,8 @@ function QuoteCheckContent() {
   const [stage, setStage] = useState<Stage>('upload');
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [lines, setLines] = useState<EditableLine[]>([]);
+  const [currency, setCurrency] = useState(() => scanCurrency({}));
+  const [lines, setLines] = useState<ReviewItem[]>([]);
   const [checked, setChecked] = useState<CheckedLine[]>([]);
   const [summary, setSummary] = useState<QuoteCheckSummary | null>(null);
 
@@ -85,13 +88,8 @@ function QuoteCheckContent() {
         setStage('upload');
         return;
       }
-      setLines(scanned.items.map((item) => ({
-        description: item.description,
-        quantity: item.quantity,
-        unit: item.unit,
-        unitPriceUsd: item.unitPriceUsd,
-        unsure: item.confidence < 70,
-      })));
+      setCurrency(scanCurrency(scanned));
+      setLines(reviewItems(scanned.items));
       setStage('lines');
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Could not read that quote.');
@@ -100,24 +98,27 @@ function QuoteCheckContent() {
   }, [file, showError]);
 
   const typeInstead = () => {
-    setLines([{ description: '', quantity: 1, unit: '', unitPriceUsd: null }]);
+    setLines([blankLine()]);
     setStage('lines');
   };
 
-  const updateLine = (index: number, patch: Partial<EditableLine>) =>
-    setLines((current) => current.map((line, i) => (i === index ? { ...line, ...patch, unsure: false } : line)));
+  const updateLine = (index: number, patch: Partial<ReviewItem>) =>
+    setLines((current) => current.map((line, i) => (i === index ? { ...line, ...patch, confidence: 100 } : line)));
 
   const usableLines = useMemo(() => lines.filter((l) => l.description.trim()), [lines]);
 
+  const { subtotal, unpriced } = priceSummary(usableLines, currency);
+  const canCheck = unpriced < usableLines.length;
+
   const checkPrices = useCallback(async () => {
-    if (usableLines.length === 0) return;
+    if (!canCheck) return;
     setStage('checking');
     try {
       const response = await fetch('/api/quote-check', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          lines: usableLines.map(({ description, quantity, unit, unitPriceUsd }) => ({ description, quantity, unit, unitPriceUsd })),
+          lines: quoteLines(usableLines, currency),
         }),
       });
       const result = await response.json();
@@ -137,9 +138,10 @@ function QuoteCheckContent() {
       captureProductEvent('ai_scan_used', { tool: 'quote_check', outcome: 'failed' });
       setStage('lines');
     }
-  }, [usableLines, showError]);
+  }, [canCheck, currency, usableLines, showError]);
 
   const startOver = () => {
+    setCurrency(scanCurrency({}));
     setStage('upload'); setFile(null); setLines([]); setChecked([]); setSummary(null);
   };
 
@@ -193,35 +195,53 @@ function QuoteCheckContent() {
         <section>
           <p className="notice">
             Check these match the quote — especially the prices — before we compare them.
-            {lines.some((l) => l.unsure) && ' Highlighted lines were hard to read.'}
+            {lines.some((l) => l.confidence < 70) && ' Highlighted lines were hard to read.'}
+          </p>
+          {lines.some(line => line.originalUnitPrice !== null) && (
+            <div className="notice">
+              <strong>Scan · {currencyDescription(currency)}</strong>
+              <p>Enter rates in USD or confirm the currency below. We don’t convert prices.</p>
+              <label className="confirm">
+                <input type="checkbox" checked={currency.useScannedUsd} disabled={stage === 'checking'}
+                  onChange={e => setCurrency({ ...currency, useScannedUsd: e.target.checked })} />
+                {currency.label === 'USD' && !currency.uncertain
+                  ? 'Use scanned rates as USD'
+                  : 'I confirm the scanned rates are in USD'}
+              </label>
+            </div>
+          )}
+          <p className="notice" role="status">
+            {canCheck ? <>Priced subtotal <strong>{formatSubtotal(subtotal)}</strong></> : 'Enter at least one USD rate to check prices.'}
+            {unpriced > 0 && <> · {unpriced} unpriced</>}
           </p>
           <div className="lines-head" aria-hidden="true">
             <span>Item</span><span>Qty</span><span>Unit</span><span>Price each (US$)</span><span />
           </div>
-          <div className="lines">
+          <div className="lines" inert={stage === 'checking'}>
             {lines.map((line, index) => (
-              <div key={index} className={`line${line.unsure ? ' unsure' : ''}`}>
+              <div key={index} className={`line${line.confidence < 70 ? ' unsure' : ''}`}>
                 <input className="desc" value={line.description} placeholder="e.g. PPC cement 42.5R"
                   onChange={(e) => updateLine(index, { description: e.target.value })} aria-label={`Item on line ${index + 1}`} />
                 <input type="number" min="0" step="any" value={line.quantity}
                   onChange={(e) => updateLine(index, { quantity: Number(e.target.value) || 0 })} aria-label={`Quantity on line ${index + 1}`} />
                 <input value={line.unit} placeholder="bags"
                   onChange={(e) => updateLine(index, { unit: e.target.value })} aria-label={`Unit on line ${index + 1}`} />
-                <input type="number" min="0" step="any" value={line.unitPriceUsd ?? ''} placeholder="—"
-                  onChange={(e) => updateLine(index, { unitPriceUsd: e.target.value === '' ? null : Number(e.target.value) })}
-                  aria-label={`Price each on line ${index + 1}`} />
+                <input type="number" min="0" step="any" value={line.enteredUsd ?? usdRate(line, currency) ?? ''} placeholder="USD"
+                  onChange={(e) => updateLine(index, { enteredUsd: e.target.value === '' ? null : Number(e.target.value) })}
+                  aria-label={`Price each in USD on line ${index + 1}`} />
                 <button type="button" className="remove" aria-label={`Remove line ${index + 1}`}
                   onClick={() => setLines((c) => c.filter((_, i) => i !== index))}><Trash size={15} /></button>
+                <p className="rate-note">{rateDescription(line, currency)}</p>
               </div>
             ))}
           </div>
           <div className="actions">
-            <button type="button" onClick={() => setLines((c) => [...c, { description: '', quantity: 1, unit: '', unitPriceUsd: null }])}>
+            <button type="button" disabled={stage === 'checking'} onClick={() => setLines((c) => [...c, blankLine()])}>
               <Plus size={16} /> Add a line
             </button>
             <span className="spacer" />
             <button type="button" onClick={startOver} disabled={stage === 'checking'}>Start over</button>
-            <button type="button" className="primary" onClick={() => void checkPrices()} disabled={usableLines.length === 0 || stage === 'checking'}>
+            <button type="button" className="primary" onClick={() => void checkPrices()} disabled={!canCheck || stage === 'checking'}>
               {stage === 'checking' ? <><CircleNotch size={16} weight="bold" className="spin" /> Checking…</> : <><Scales size={16} weight="bold" /> Check prices</>}
             </button>
           </div>
@@ -240,7 +260,7 @@ function QuoteCheckContent() {
                 </p>
                 <p>
                   Together about <strong>{wholeMoney(summary.overByUsd)}</strong> more than the top of the range,
-                  on a quote of {wholeMoney(summary.quotedTotalUsd)}. Worth asking about.
+                  against a priced subtotal of {money(summary.quotedTotalUsd)}. Worth asking about.
                 </p>
               </>
             ) : (
@@ -248,6 +268,7 @@ function QuoteCheckContent() {
                 {summary.checked === 1 ? 'The checked line is' : `All ${summary.checked} checked lines are`} within or below the comparison range.
               </p>
             )}
+            {summary.high === 0 && <p>Priced subtotal {money(summary.quotedTotalUsd)}</p>}
             {summary.unchecked > 0 && (
               <p className="muted">{summary.unchecked} line{summary.unchecked === 1 ? '' : 's'} could not be compared — shown at the bottom.</p>
             )}
@@ -270,6 +291,9 @@ function QuoteCheckContent() {
                       <> · compared with <em>{line.materialName}</em></>
                     )}
                   </div>
+                  {usableLines[i]?.originalUnitPrice != null && (
+                    <div className="result-meta">Scanned · {currencyDescription(currency)} {usableLines[i].originalUnitPrice} each</div>
+                  )}
                   {line.market && (
                     <div className="result-meta">
                       {catalogueRateLabel(line.market.verified, line.market.checkedOn)}
@@ -332,20 +356,26 @@ function QuoteCheckContent() {
         @keyframes spin { to { transform: rotate(360deg); } }
 
         .notice {
+          overflow-wrap: anywhere;
           margin: 0 0 12px; padding: 10px 14px; border-radius: 8px;
           background: var(--color-background); color: var(--color-text-secondary); font-size: 0.85rem;
         }
-        .lines-head, .line { display: grid; grid-template-columns: 1fr 80px 80px 120px 36px; gap: 6px; align-items: center; }
+        button, .line input { min-height: 44px; }
+        .confirm { display: flex; gap: 10px; align-items: center; min-height: 44px; cursor: pointer; font-weight: 600; color: var(--color-text); }
+        .confirm input { width: 20px; height: 20px; accent-color: #1d4ed8; }
+        .rate-note { grid-column: 1 / -1; margin: 0; font-size: 0.8125rem; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+        .notice, .rate-note, .line input, .result-meta { font-variant-numeric: tabular-nums; }
+        .lines-head, .line { display: grid; grid-template-columns: 1fr 80px 80px 120px 44px; gap: 6px; align-items: center; }
         .lines-head { padding: 0 6px 4px; font-size: 0.75rem; font-weight: 600; color: var(--color-text-secondary); }
         .lines { display: grid; gap: 4px; }
         .line { padding: 6px; border-radius: 8px; border: 1px solid transparent; }
-        .line.unsure { border-color: var(--color-warning); background: var(--color-warning-muted, var(--pw-fill-fffbeb)); }
+        .line.confidence < 70 { border-color: var(--color-warning); background: var(--color-warning-muted, var(--pw-fill-fffbeb)); }
         .line input {
           padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 6px;
           background: var(--color-surface); color: var(--color-text); min-width: 0;
           font-size: max(0.85rem, 16px);
         }
-        .line .remove { padding: 7px; border: none; background: none; color: var(--color-text-muted); }
+        .line .remove { min-width: 44px; padding: 7px; border: none; background: none; color: var(--color-text-muted); }
 
         .verdict-card {
           padding: 18px 20px; border-radius: 12px; margin-bottom: 16px;

@@ -51,12 +51,8 @@ export async function POST(request: NextRequest) {
     }
     const base64 = Buffer.from(arrayBuffer).toString('base64');
 
-    const result = await extractBoqFromImage(base64, file.type);
-
-    // The unparsed model response can include text from the uploaded document.
-    const { rawResponse, ...data } = result;
-    void rawResponse;
-
+    // Only the normalised scan leaves the reader, never the raw model text.
+    const data = await extractBoqFromImage(base64, file.type);
     return NextResponse.json({ success: true, data });
   } catch (error) {
     if (error instanceof InvalidDocumentForm) {

@@ -15,6 +15,7 @@
 // fields directly, which is why this reuses the Gemini client already here
 // rather than adding an OCR vendor.
 
+import { positiveRate, scanCurrency } from '@/lib/quotes/scanCurrency';
 import { generateWithFailover } from '@/lib/ai/gemini';
 
 export interface ScannedBoqItem {
@@ -22,7 +23,9 @@ export interface ScannedBoqItem {
   description: string;
   quantity: number;
   unit: string;
-  /** Null when the document lists quantities only, which is common for a BOQ. */
+  /** Printed rate, never converted. */
+  originalUnitPrice: number | null;
+  /** Populated only for an unambiguous USD document. */
   unitPriceUsd: number | null;
   /** 0–100. Low means the text was unclear, not that the number is wrong. */
   confidence: number;
@@ -37,12 +40,13 @@ export interface ScannedBoq {
   supplierName: string | null;
   documentDate: string | null;
   currency: 'USD' | 'ZWG' | null;
+  currencyLabel?: string | null;
+  currencyUncertain?: boolean;
   items: ScannedBoqItem[];
   /** Mean of the line confidences — a document-level "how much to trust this". */
   confidence: number;
   /** Set when the image could be read but holds no BOQ at all. */
   notABoq: boolean;
-  rawResponse?: string;
 }
 
 const BOQ_SCAN_PROMPT = `You are reading a construction Bill of Quantities from Zimbabwe. It may be handwritten on site, or printed by a quantity surveyor or supplier.
@@ -55,14 +59,15 @@ Return ONLY valid JSON. No markdown, no code fences, no explanation.
   "title": "what the document calls itself, or null",
   "supplierName": "supplier or company name if this is a quote, else null",
   "documentDate": "YYYY-MM-DD if a date is shown, else null",
-  "currency": "USD" or "ZWG" or null,
+  "currency": "USD", "ZWG", another printed currency label or null,
+  "currencyUncertain": false,
   "notABoq": false,
   "items": [
     {
       "description": "the material or work item exactly as written",
       "quantity": 40,
       "unit": "bags",
-      "unitPriceUsd": 10.50,
+      "unitPrice": 10.50,
       "confidence": 95,
       "note": "only when something is unclear"
     }
@@ -71,8 +76,9 @@ Return ONLY valid JSON. No markdown, no code fences, no explanation.
 
 Rules:
 - Keep the wording as written. "Cement 32.5N" stays "Cement 32.5N"; do not normalise it to a catalogue name.
-- unitPriceUsd is null when the document shows quantities but no prices. Many BOQs do. Do not invent prices.
-- If prices are in ZWG, set currency to "ZWG" and put the ZWG figure in unitPriceUsd unchanged. Do not convert.
+- Copy each printed unitPrice unchanged, in the document's own currency. Never convert. Use null for missing rates.
+- Use USD only for explicit US dollars, ZWG for Zimbabwe Gold, and null for a missing currency. A bare $ does not establish USD.
+- Set currencyUncertain to true for an unclear, conflicting or mixed label. Keep the label as read, without guessing.
 - Units stay as written: bags, cubes, m2, m3, each, pockets, tonnes, rolls, sheets.
 - Ignore subtotal, VAT and grand total rows. Those are computed, not line items.
 - confidence is about legibility, not correctness: 95+ for clear print, 70–90 for clear handwriting, below 60 for anything smudged, crossed out, or ambiguous.
@@ -100,7 +106,21 @@ const asNumber = (value: unknown): number | null => {
  */
 export function normaliseScannedBoq(raw: unknown): ScannedBoq {
   const r = (raw ?? {}) as Record<string, unknown>;
+  const currency = r.currency === 'ZWG' ? 'ZWG' : r.currency === 'USD' ? 'USD' : null;
   const rawItems = Array.isArray(r.items) ? r.items : [];
+  // A local marker in a price string contradicts a document tagged USD.
+  let label = typeof r.currency === 'string' ? r.currency : null;
+  if (currency === 'USD') {
+    for (const item of rawItems) {
+      const price = item?.unitPrice ?? item?.unitPriceUsd;
+      const local = typeof price === 'string' && price.match(/ZWG|ZiG|ZWL/i);
+      if (local) {
+        label = `USD / ${local[0]}`;
+        break;
+      }
+    }
+  }
+  const tag = scanCurrency({ currency, currencyLabel: label, currencyUncertain: r.currencyUncertain });
 
   const items: ScannedBoqItem[] = rawItems
     .map((entry): ScannedBoqItem | null => {
@@ -109,15 +129,16 @@ export function normaliseScannedBoq(raw: unknown): ScannedBoq {
       const quantity = asNumber(item.quantity);
       if (!description || quantity === null || quantity <= 0) return null;
 
-      const price = asNumber(item.unitPriceUsd);
+      const rawPrice = 'unitPrice' in item ? item.unitPrice : item.unitPriceUsd;
+      const price = positiveRate(typeof rawPrice === 'string' ? asNumber(rawPrice) : rawPrice);
       const confidence = asNumber(item.confidence);
 
       return {
         description,
         quantity,
         unit: typeof item.unit === 'string' && item.unit.trim() ? item.unit.trim() : 'each',
-        // A price of 0 is treated as "not priced" rather than free.
-        unitPriceUsd: price !== null && price > 0 ? price : null,
+        originalUnitPrice: price,
+        unitPriceUsd: tag.useScannedUsd ? price : null,
         // Unstated confidence is treated as needing review, not as certainty.
         confidence: confidence === null ? 50 : Math.max(0, Math.min(100, confidence)),
         note: typeof item.note === 'string' && item.note.trim() ? item.note.trim() : undefined,
@@ -125,13 +146,13 @@ export function normaliseScannedBoq(raw: unknown): ScannedBoq {
     })
     .filter((item): item is ScannedBoqItem => item !== null);
 
-  const currency = r.currency === 'ZWG' ? 'ZWG' : r.currency === 'USD' ? 'USD' : null;
-
   return {
     title: typeof r.title === 'string' && r.title.trim() ? r.title.trim() : null,
     supplierName: typeof r.supplierName === 'string' && r.supplierName.trim() ? r.supplierName.trim() : null,
     documentDate: typeof r.documentDate === 'string' && r.documentDate.trim() ? r.documentDate.trim() : null,
     currency,
+    currencyLabel: tag.label,
+    currencyUncertain: tag.uncertain,
     items,
     // Averaged over the lines rather than taken from the model, so the
     // document-level figure cannot disagree with the rows beneath it.
@@ -172,7 +193,7 @@ export async function extractBoqFromImage(
   const text = await generateWithRetry(imageBase64, mimeType);
 
   try {
-    return { ...normaliseScannedBoq(parseJson(text)), rawResponse: text };
+    return normaliseScannedBoq(parseJson(text));
   } catch {
     // Returned as an empty, honest result rather than thrown. The caller shows
     // "we could not read this" and keeps the upload, which is more useful than
@@ -186,7 +207,6 @@ export async function extractBoqFromImage(
       items: [],
       confidence: 0,
       notABoq: true,
-      rawResponse: text,
     };
   }
 }

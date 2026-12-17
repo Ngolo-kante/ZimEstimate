@@ -70,7 +70,8 @@ describe('numbers are read, never invented', () => {
       items: [{ description: 'Cement', quantity: '40', unit: 'bags', unitPriceUsd: '$10.50', confidence: 90 }],
     });
     expect(result.items[0].quantity).toBe(40);
-    expect(result.items[0].unitPriceUsd).toBe(10.5);
+    expect(result.items[0].originalUnitPrice).toBe(10.5);
+    expect(result.items[0].unitPriceUsd).toBeNull();
   });
 
   it('drops a row whose quantity is not a number at all', () => {

@@ -29,7 +29,11 @@ import { hasSupabaseConfig, supabase } from '@/lib/supabase';
 import { createProject, saveProjectWithItems } from '@/lib/services/projects';
 import PdfViewer from '@/components/ui/PdfViewer';
 import { prepareImageForUpload } from '@/lib/compressImage';
-import type { ScannedBoq, ScannedBoqItem } from '@/lib/vision/boq-scan';
+import type { ScannedBoq } from '@/lib/vision/boq-scan';
+import {
+  currencyDescription, formatSubtotal, priceSummary, rateDescription, projectItems, restoreScanRates, reviewItems,
+  scanCurrency, usdRate, type ReviewItem, type ScanCurrency,
+} from '@/lib/quotes/scanCurrency';
 import { captureProductEvent } from '@/lib/productAnalytics';
 import {
   ArrowLeft, UploadSimple, Camera, Trash, Warning, CircleNotch, FloppyDisk,
@@ -39,9 +43,6 @@ type Stage = 'upload' | 'scanning' | 'review';
 
 /** Below this a line is called out for checking against the paper. */
 const REVIEW_THRESHOLD = 70;
-
-const slug = (text: string) =>
-  text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 48) || 'item';
 
 /**
  * Where an unsigned-in Save stashes its work across the trip to /auth/login.
@@ -64,8 +65,8 @@ function BoqScannerContent() {
   const [stage, setStage] = useState<Stage>('upload');
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [scan, setScan] = useState<ScannedBoq | null>(null);
-  const [items, setItems] = useState<ScannedBoqItem[]>([]);
+  const [currency, setCurrency] = useState(() => scanCurrency({}));
+  const [items, setItems] = useState<ReviewItem[]>([]);
   const [projectName, setProjectName] = useState('');
   const [projectLocation, setProjectLocation] = useState('');
   const handoffRead = useRef(false);
@@ -77,15 +78,11 @@ function BoqScannerContent() {
   }, []);
   const [isSaving, setIsSaving] = useState(false);
 
-  const total = useMemo(
-    () => items.reduce((sum, i) => sum + i.quantity * (i.unitPriceUsd ?? 0), 0),
-    [items],
-  );
+  const { subtotal, unpriced } = priceSummary(items, currency);
   const needsReview = useMemo(
     () => items.filter((i) => i.confidence < REVIEW_THRESHOLD).length,
     [items],
   );
-  const unpriced = useMemo(() => items.filter((i) => i.unitPriceUsd === null).length, [items]);
 
   useEffect(() => {
     if (!file) { setPreviewUrl(null); return; }
@@ -127,8 +124,8 @@ function BoqScannerContent() {
       if (!result.success) throw new Error(result.error || 'Could not read that document.');
 
       const scanned = result.data as ScannedBoq;
-      setScan(scanned);
-      setItems(scanned.items);
+      setCurrency(scanCurrency(scanned));
+      setItems(reviewItems(scanned.items));
       setProjectName(current => current || scanned.title || scanned.supplierName || '');
 
       if (scanned.notABoq) {
@@ -148,7 +145,7 @@ function BoqScannerContent() {
     }
   }, [file, showError]);
 
-  const updateItem = (index: number, patch: Partial<ScannedBoqItem>) => {
+  const updateItem = (index: number, patch: Partial<ReviewItem>) => {
     setItems((current) =>
       current.map((item, i) =>
         i === index
@@ -162,7 +159,7 @@ function BoqScannerContent() {
   // The actual save, factored out so both the button and the post-sign-in
   // resume below can call it with an explicit payload rather than reading
   // component state that may not have caught up yet after a restore.
-  const runSave = useCallback(async (name: string, saveItems: ScannedBoqItem[], location: string) => {
+  const runSave = useCallback(async (name: string, saveItems: ReviewItem[], location: string, rates: ScanCurrency) => {
     if (saveItems.length === 0) return;
     setIsSaving(true);
     try {
@@ -184,20 +181,7 @@ function BoqScannerContent() {
       const { error: saveError } = await saveProjectWithItems(
         project.id,
         { status: 'draft' },
-        saveItems.map((item, index) => ({
-          // No catalogue match exists for transcribed text. A synthetic id keeps
-          // the NOT NULL column honest about where the row came from rather than
-          // borrowing an unrelated material's id.
-          material_id: `scanned:${slug(item.description)}`,
-          material_name: item.description,
-          category: 'scanned',
-          quantity: item.quantity,
-          unit: item.unit,
-          unit_price_usd: item.unitPriceUsd ?? 0,
-          unit_price_zwg: 0,
-          notes: item.note,
-          sort_order: index,
-        })),
+        projectItems(saveItems, rates),
       );
       if (saveError) throw saveError;
 
@@ -218,7 +202,7 @@ function BoqScannerContent() {
     // that photograph was a real, paid model call, not something to discard.
     if (!isAuthenticated) {
       try {
-        localStorage.setItem(PENDING_SCAN_SAVE_KEY, JSON.stringify({ projectName, projectLocation, items }));
+        localStorage.setItem(PENDING_SCAN_SAVE_KEY, JSON.stringify({ projectName, projectLocation, currency, items }));
       } catch {
         // Private browsing, or storage disabled — the redirect still works,
         // the automatic resume on return just will not.
@@ -227,7 +211,7 @@ function BoqScannerContent() {
       return;
     }
 
-    void runSave(projectName, items, projectLocation);
+    void runSave(projectName, items, projectLocation, currency);
   };
 
   // Completes a save that was interrupted by signing in. Guarded to fire once
@@ -249,12 +233,16 @@ function BoqScannerContent() {
     localStorage.removeItem(PENDING_SCAN_SAVE_KEY);
 
     try {
-      const restored = JSON.parse(stored) as { projectName: string; projectLocation?: string; items: ScannedBoqItem[] };
-      setProjectName(restored.projectName);
-      setProjectLocation(restored.projectLocation || '');
+      const draft = JSON.parse(stored);
+      const restored = restoreScanRates(draft);
+      setProjectName(draft.projectName);
+      setProjectLocation(draft.projectLocation || '');
+      setCurrency(restored.currency);
       setItems(restored.items);
       setStage('review');
-      void runSave(restored.projectName, restored.items, restored.projectLocation || '');
+      if (restored.resume) {
+        void runSave(draft.projectName, restored.items, draft.projectLocation || '', restored.currency);
+      }
     } catch {
       showError('Could not restore your scanned estimate. Please scan the document again.');
     }
@@ -333,7 +321,7 @@ function BoqScannerContent() {
         </section>
       )}
 
-      {stage === 'review' && scan && (
+      {stage === 'review' && (
         <>
           <label className="name-field location-field"><span>Project location</span><input value={projectLocation} onChange={e => setProjectLocation(e.target.value)} placeholder="e.g. Harare" /></label>
           <div className="summary">
@@ -347,22 +335,35 @@ function BoqScannerContent() {
             </label>
             <div className="stats">
               <span><strong>{items.length}</strong> items</span>
-              {total > 0 && <span><strong>${Math.round(total).toLocaleString()}</strong> total</span>}
+              {unpriced < items.length && (
+                <span aria-live="polite">Priced subtotal <strong>{formatSubtotal(subtotal)}</strong></span>
+              )}
               {needsReview > 0 && (
                 <span className="warn"><Warning size={14} weight="fill" /> {needsReview} to check</span>
               )}
             </div>
           </div>
 
+          {items.some(item => item.originalUnitPrice !== null) && (
+            <div className="notice">
+              <strong>Scan · {currencyDescription(currency)}</strong>
+              <p>Enter rates in USD or confirm the currency below. We don’t convert prices.</p>
+              <label className="confirm">
+                <input type="checkbox" checked={currency.useScannedUsd} disabled={isSaving}
+                  onChange={e => setCurrency({ ...currency, useScannedUsd: e.target.checked })} />
+                {currency.label === 'USD' && !currency.uncertain
+                  ? 'Use scanned rates as USD'
+                  : 'I confirm the scanned rates are in USD'}
+              </label>
+            </div>
+          )}
           {unpriced > 0 && (
-            <p className="notice">
-              {unpriced === items.length
-                ? 'This document lists quantities without prices, so the total is zero until you add them.'
-                : `${unpriced} item${unpriced === 1 ? ' has' : 's have'} no price on the document.`}
+            <p className="notice" role="status">
+              {unpriced} unpriced {unpriced === 1 ? 'item' : 'items'}. Only quantities will be saved for these rows.
             </p>
           )}
 
-          <div className="review">
+          <div className={previewUrl ? 'review with-source' : 'review'} inert={isSaving}>
             {/* The source stays on screen. Checking a flagged line against the
                 paper is the whole review, and hiding the image would mean
                 trusting the transcription blind. */}
@@ -396,12 +397,12 @@ function BoqScannerContent() {
                   <input
                     className="num"
                     type="number" min="0" step="any"
-                    value={item.unitPriceUsd ?? ''}
-                    placeholder="—"
+                    value={item.enteredUsd ?? usdRate(item, currency) ?? ''}
+                    placeholder="USD"
                     onChange={(e) => updateItem(index, {
-                      unitPriceUsd: e.target.value === '' ? null : Number(e.target.value),
+                      enteredUsd: e.target.value === '' ? null : Number(e.target.value),
                     })}
-                    aria-label={`Unit price for ${item.description}`}
+                    aria-label={`Unit price in USD for ${item.description}`}
                   />
                   <button
                     type="button"
@@ -411,6 +412,7 @@ function BoqScannerContent() {
                   >
                     <Trash size={15} />
                   </button>
+                  <p className="rate-note">{rateDescription(item, currency)}</p>
                   {item.note && <p className="row-note">{item.note}</p>}
                 </div>
               ))}
@@ -418,7 +420,7 @@ function BoqScannerContent() {
           </div>
 
           <div className="save-row">
-            <button type="button" onClick={() => { setStage('upload'); setScan(null); setItems([]); }}>
+            <button type="button" disabled={isSaving} onClick={() => { setStage('upload'); setItems([]); }}>
               Start over
             </button>
             <button
@@ -482,18 +484,24 @@ function BoqScannerContent() {
           background: var(--color-surface); color: var(--color-text); min-width: 240px;
           font-size: max(0.9rem, 16px);
         }
-        .stats { display: flex; gap: 16px; font-size: 0.9rem; color: var(--color-text-secondary); }
+        .stats { display: flex; flex-wrap: wrap; gap: 16px; font-size: 0.9rem; color: var(--color-text-secondary); }
         .stats strong { color: var(--color-text); }
         .stats .warn { display: inline-flex; align-items: center; gap: 5px; color: var(--color-warning); font-weight: 600; }
         .notice {
+          overflow-wrap: anywhere;
           margin: 0 0 12px; padding: 10px 14px; border-radius: 8px;
           background: var(--color-background); color: var(--color-text-secondary); font-size: 0.85rem;
         }
 
+        button, input:not([type=checkbox]) { min-height: 44px; }
+        .confirm { display: flex; gap: 10px; align-items: center; min-height: 44px; cursor: pointer; font-weight: 600; color: var(--color-text); }
+        .confirm input { width: 20px; height: 20px; accent-color: #1d4ed8; }
+        .rate-note { grid-column: 1 / -1; margin: 0; font-size: 0.8125rem; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+        .stats, .rate-note, .num { font-variant-numeric: tabular-nums; }
         .review { display: grid; gap: 16px; }
         .rows { display: grid; gap: 6px; }
         .row {
-          display: grid; grid-template-columns: 1fr 90px 90px 100px 36px; gap: 6px; align-items: center;
+          display: grid; grid-template-columns: 1fr 90px 90px 110px 44px; gap: 6px; align-items: center;
           padding: 6px; border-radius: 8px; border: 1px solid transparent;
         }
         .row.flagged { border-color: var(--color-warning); background: var(--color-warning-muted, var(--pw-fill-fffbeb)); }
@@ -503,7 +511,7 @@ function BoqScannerContent() {
           /* iOS zooms the page when a focused input is under 16px. */
           font-size: max(0.85rem, 16px);
         }
-        .row .remove { padding: 7px; border: none; background: none; color: var(--color-text-muted); }
+        .row .remove { min-width: 44px; padding: 7px; border: none; background: none; color: var(--color-text-muted); }
 @media (hover: hover) and (pointer: fine) {
     .row .remove:hover {     color: var(--color-error); }
 }
@@ -512,7 +520,7 @@ function BoqScannerContent() {
         .save-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 20px; flex-wrap: wrap; }
 
         @media (min-width: 900px) {
-          .review { grid-template-columns: 340px 1fr; align-items: start; }
+          .review.with-source { grid-template-columns: 340px minmax(0, 1fr); align-items: start; }
           .source { position: sticky; top: 88px; }
         }
         @media (max-width: 640px) {
