@@ -1300,6 +1300,13 @@ function noteDoubleStoreyFoundation(foundation: GeneratedBOQItem[]): void {
   if (concrete) concrete.calculationNote += ' Two storeys: the engineer may ask for wider or deeper footings.';
 }
 
+/** Full House leaves extras optional. Explicit External Work needs something to price. */
+export function needsExteriorChoice({ scope, includeExtras }: Pick<VisionConfig, 'scope' | 'includeExtras'>): boolean {
+  const scopes = Array.isArray(scope) ? scope : [scope];
+  return scopes.includes('exterior') && !scopes.includes('full_house')
+    && !includeExtras?.some((id) => id === 'boundary' || id === 'paving');
+}
+
 export function generateBOQ(
   rooms: DetectedRoom[],
   walls: DetectedWall[],
@@ -1399,7 +1406,14 @@ export function generateBOQ(
   applyLocationPrices(allItems, locationType);
 
   if (includeLabor) {
-    allItems.push(...calculateLabor(allItems, totalArea, config.laborRates, config));
+    const labour = calculateLabor(allItems, totalArea, config.laborRates, config);
+    // The suspended slab belongs to the upper structure. Keep its trade there
+    // when the ground-floor foundation stage is outside this estimate.
+    if (doubleStorey && hasScope('superstructure') && !hasScope('substructure')) {
+      const slab = labour.find((item) => item.materialId === 'labor-to_slab');
+      if (slab) slab.category = laborCategoryFor('superstructure');
+    }
+    allItems.push(...labour);
   }
 
   return allItems;

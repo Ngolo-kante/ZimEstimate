@@ -109,6 +109,19 @@ const buildLocationLabel = (projectInfo: ProjectInfo) => {
   return parts.join(' - ');
 };
 
+export function planScopeForSave(config: VisionConfig): Pick<Parameters<typeof createProject>[0], 'scope' | 'selected_stages'> {
+  const { scopes } = normalizeConfigToArrays(config);
+  const stages = scopes.filter((scope) => scope !== 'full_house');
+  if (scopes.includes('full_house') || stages.length === 0) {
+    return { scope: 'entire_house', selected_stages: null };
+  }
+  // The projects.scope enum has no Services value. selected_stages carries it.
+  return {
+    scope: stages.length === 1 && stages[0] !== 'services' ? stages[0] : 'entire_house',
+    selected_stages: stages,
+  };
+}
+
 export default function BOQResultsStep({
   items,
   totals,
@@ -186,8 +199,7 @@ export default function BOQResultsStep({
     (sum, item) => ({ usd: sum.usd + item.totalUsd, zwg: sum.zwg + item.totalZwg }),
     { usd: 0, zwg: 0 },
   ), [items]);
-  const includesExterior = (Array.isArray(config.scope) ? config.scope : [config.scope])
-    .some((scope) => scope === 'full_house' || scope === 'exterior');
+  const includesBoundaryWall = items.some((item) => item.materialId === 'durawall-panel');
 
   const categories = Object.keys(groupedItems);
 
@@ -318,22 +330,12 @@ export default function BOQResultsStep({
       ]);
 
       try {
-        const { scopes } = normalizeConfigToArrays(config);
-        const hasFullHouse = scopes.includes('full_house');
-        const selectedStages = scopes.filter(scope => scope !== 'full_house');
-        // The projects.scope enum has no 'services' (Plumbing & Electrical
-        // came later); selected_stages carries it instead.
-        const projectScope = hasFullHouse || selectedStages.length !== 1 || selectedStages[0] === 'services'
-          ? 'entire_house'
-          : selectedStages[0];
-
         const draft = pending ? { ...pending, results } : newVisionSave(results, user.id);
         const details = {
           name: projectInfo.name || 'Vision Takeoff Project',
           location: locationLabel,
-          scope: projectScope,
+          ...planScopeForSave(config),
           labor_preference: config.includeLabor ? 'with_labor' : 'materials_only',
-          selected_stages: !hasFullHouse && selectedStages.length > 0 ? selectedStages : null,
           soil_type: projectInfo.soilType || null,
           site_slope: projectInfo.siteSlope || null,
         } satisfies Parameters<typeof createProject>[0];
@@ -525,8 +527,8 @@ export default function BOQResultsStep({
             <span className="total-value">{totalUsd}</span>
           </div>
         </div>
-        {includesExterior && (
-          <p className="estimate-assumption">Exterior works use an assumed 600m² stand because the uploaded plan does not provide plot dimensions. Review or remove those lines if they do not apply.</p>
+        {includesBoundaryWall && (
+          <p className="estimate-assumption">The boundary wall assumes a 600 m² stand because the uploaded plan does not provide plot dimensions. Review or remove those lines if they do not apply.</p>
         )}
       </Card>
 

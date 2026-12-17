@@ -1,6 +1,7 @@
 'use client';
 
 import Card from '@/components/ui/Card';
+import { needsExteriorChoice } from '@/lib/calculations';
 import { DEFAULT_ROOF_SHAPE, ROOF_COVERINGS, ROOF_SHAPES, type RoofCovering, type RoofShape } from '@/lib/calculations/roofingOptions';
 import RoofProfileIcon from '@/components/ui/RoofProfileIcon';
 import RoofShapeIcon from '@/components/ui/RoofShapeIcon';
@@ -53,45 +54,16 @@ export default function ConfigurationStep({
   const brickTypes: BrickType[] = ['common', 'farm', 'blocks_6inch', 'blocks_8inch', 'face_brick'];
   const cementTypes: CementType[] = ['cement_325', 'cement_425'];
   const selectedScopes = Array.isArray(config.scope) ? config.scope : [config.scope];
-  const includedScopes: ProjectScope[] = selectedScopes.includes('full_house')
-    ? ['substructure', 'superstructure', 'roofing', 'finishing', 'services', 'exterior']
-    : selectedScopes;
+  const isFullHouseSelected = selectedScopes.includes('full_house');
+  const needsExterior = needsExteriorChoice(config);
 
-
-  // Helper to check if a scope is selected
-  const isScopeSelected = (scope: ProjectScope): boolean => {
-    if (Array.isArray(config.scope)) {
-      return config.scope.includes(scope);
-    }
-    return config.scope === scope;
-  };
-
-  // Helper to check if full_house is selected
-  const isFullHouseSelected = isScopeSelected('full_house');
-
-  // Handle scope toggle (multi-select)
   const handleScopeToggle = (scope: ProjectScope) => {
-    // If selecting full_house, set it as the only selection
-    if (scope === 'full_house') {
-      onUpdate({ scope: 'full_house' });
-      return;
-    }
-
-    // If full_house is currently selected and clicking another, switch to that one
-    if (isFullHouseSelected) {
-      onUpdate({ scope: scope });
-      return;
-    }
-
-    // Multi-select for non-full_house options
-    const currentScopes = Array.isArray(config.scope) ? config.scope : [config.scope];
-    if (currentScopes.includes(scope)) {
-      // Remove if already selected (but keep at least one)
-      const newScopes = currentScopes.filter(s => s !== scope);
-      onUpdate({ scope: newScopes.length > 0 ? newScopes : [scope] });
-    } else {
-      // Add to selection
-      onUpdate({ scope: [...currentScopes.filter(s => s !== 'full_house'), scope] });
+    if (scope === 'full_house' || isFullHouseSelected) {
+      onUpdate({ scope });
+    } else if (!selectedScopes.includes(scope)) {
+      onUpdate({ scope: [...selectedScopes, scope] });
+    } else if (selectedScopes.length > 1) {
+      onUpdate({ scope: selectedScopes.filter((stage) => stage !== scope) });
     }
   };
 
@@ -175,26 +147,26 @@ export default function ConfigurationStep({
         </Card>
 
         {/* Scope Selection */}
-        <div id="vision-scope-selection" style={{ scrollMarginTop: 120 }}>
+        <div id="vision-scope-selection" tabIndex={-1} style={{ scrollMarginTop: 120 }}>
           <Card>
           <div className="section-header">
-            <House size={22} weight="light" />
+            <span className="icon-tile shrink-0 rounded-lg p-2"><House size={22} weight="duotone" aria-hidden /></span>
             <div>
-              <h3>Project Scope</h3>
-              <p>What part of construction do you want to estimate?</p>
+              <h3 id="scope-heading">Project Scope</h3>
+              <p id="scope-hint">Choose Full House or select one or more stages. Keep at least one selected.</p>
             </div>
           </div>
 
-          <div className="option-grid scope-grid">
+          <div className="option-grid scope-grid" role="group" aria-labelledby="scope-heading" aria-describedby="scope-hint">
             {scopes.map((scope) => {
-              const isSelected = isScopeSelected(scope);
-              const isDisabled = scope !== 'full_house' && isFullHouseSelected;
+              const isSelected = selectedScopes.includes(scope);
               return (
                 <button
                   key={scope}
-                  className={`option-card ${isSelected ? 'selected' : ''} ${isDisabled ? 'disabled' : ''}`}
-                  onClick={() => !isDisabled && handleScopeToggle(scope)}
-                  disabled={isDisabled}
+                  type="button"
+                  aria-pressed={isSelected}
+                  className={`option-card ${isSelected ? 'selected' : ''}`}
+                  onClick={() => handleScopeToggle(scope)}
                 >
                   <div className="option-check">
                     {isSelected && <Check size={16} weight="bold" />}
@@ -208,9 +180,13 @@ export default function ConfigurationStep({
               );
             })}
           </div>
-          {!isFullHouseSelected && (
-            <p className="multi-select-hint">Select multiple stages or choose Full House for complete estimate</p>
-          )}
+          <div role="status">
+            {needsExterior && (
+              <a className="scope-link" href="#extra-boundary">
+                Choose a boundary wall or paving for External Work
+              </a>
+            )}
+          </div>
           </Card>
         </div>
 
@@ -279,7 +255,7 @@ export default function ConfigurationStep({
           <p className="multi-select-hint">Select both cement types if using different grades for different purposes</p>
         </Card>
 
-        {includedScopes.includes('roofing') && <Card>
+        {(isFullHouseSelected || selectedScopes.includes('roofing')) && <Card>
           <div className="section-header"><House size={22} weight="light" /><div><h3>Roof</h3><p>Choose the shape and the covering to cost</p></div></div>
           <div className="mb-3 grid gap-2 sm:grid-cols-3" role="group" aria-label="Roof shape">
             {(Object.entries(ROOF_SHAPES) as [RoofShape, (typeof ROOF_SHAPES)[RoofShape]][]).map(([id, option]) => (
@@ -346,10 +322,10 @@ export default function ConfigurationStep({
         </Card>
         {extras.length > 0 && onToggleExtra && <Card>
           <div className="section-header">
-            <Package size={22} weight="light" />
+            <span className="icon-tile shrink-0 rounded-lg p-2"><Package size={22} weight="duotone" aria-hidden /></span>
             <div>
-              <h3>Already on your site, or for later?</h3>
-              <p>Plans often show a water tank, site toilet or kitchen you may already have, or will add later. Tick only what you want priced now{config.includeLabor ? ', labour included' : ''}.</p>
+              <h3>Which extras do you need?</h3>
+              <p>Tick only what you want priced now{config.includeLabor ? ', labour included' : ''}. You can add the rest later.</p>
             </div>
           </div>
           {(['site', 'house'] as const).map((group) => {
@@ -360,7 +336,7 @@ export default function ConfigurationStep({
                 <p className="extras-heading">{group === 'site' ? 'Site setup' : 'Extras in the house plan'}</p>
                 {rows.map((extra) => (
                   <label key={extra.id} className="extra-row">
-                    <input type="checkbox" checked={ticked.has(extra.id)} onChange={() => onToggleExtra(extra.id)} />
+                    <input id={`extra-${extra.id}`} type="checkbox" checked={ticked.has(extra.id)} onChange={() => onToggleExtra(extra.id)} />
                     <span className="extra-text">
                       <strong>{extra.label}</strong>
                       <small>{extra.why}</small>
@@ -378,13 +354,20 @@ export default function ConfigurationStep({
         </Card>}
       </div>
 
+      {needsExterior && (
+        <p id="exterior-required" className="scope-notice">
+          External Work needs at least one item. Choose a boundary wall or paving above.
+          <a className="scope-link" href="#vision-scope-selection">Change project scope</a>
+        </p>
+      )}
       <div className="form-actions">
         <button className="btn btn-secondary" onClick={onBack}>
           <ArrowLeft size={18} weight="bold" />
           Back
         </button>
 
-        <button className="btn btn-primary" onClick={onConfirm}>
+        <button type="button" className="btn btn-primary" onClick={onConfirm}
+          disabled={needsExterior} aria-describedby={needsExterior ? 'exterior-required' : undefined}>
           Generate BOQ
           <ArrowRight size={18} weight="bold" />
         </button>
@@ -397,15 +380,16 @@ export default function ConfigurationStep({
         .upper-floor-area input:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
         .upper-floor-area p { margin: 0; font-size: 0.875rem; color: var(--color-text-secondary); }
         .extras-group { margin-top: 12px; }
-        .extras-heading { font-size: 0.72rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--pw-ink-64748b); margin: 0 0 6px; }
+        .extras-heading { font-size: 0.75rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--pw-ink-64748b); margin: 0 0 6px; }
         .extra-row { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; min-height: 44px; padding: 10px 0; border-bottom: 1px solid var(--pw-line-e2e8f0); cursor: pointer; }
-        .extra-row input { width: 20px; height: 20px; accent-color: #2e6cf6; }
+        .extra-row input { width: 20px; height: 20px; accent-color: var(--color-estimate-action); scroll-margin-top: 120px; }
         .extra-text { display: grid; gap: 2px; min-width: 0; }
         .extra-text strong { font-size: 0.9rem; color: var(--color-text); }
         .extra-text small { font-size: 0.76rem; color: var(--pw-ink-64748b); line-height: 1.35; }
         .extra-price { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--color-heading); }
         .extras-total { margin: 12px 0 0; font-size: 0.82rem; font-weight: 600; color: var(--pw-ink-475569); }
         .config-step {
+          --color-accent: var(--color-estimate-action);
           max-width: 800px;
           margin: 0 auto;
         }
@@ -499,8 +483,8 @@ export default function ConfigurationStep({
           gap: 2px;
         }
 
-        .option-card:hover {
-          border-color: var(--color-accent);
+        @media (hover: hover) and (pointer: fine) {
+          .option-card:hover { border-color: var(--color-accent); }
         }
 
         .option-card.selected {
@@ -541,7 +525,7 @@ export default function ConfigurationStep({
         }
 
         .option-meta {
-          font-size: 0.625rem;
+          font-size: 0.75rem;
           text-transform: uppercase;
           letter-spacing: 0.05em;
           color: var(--color-accent);
@@ -549,15 +533,25 @@ export default function ConfigurationStep({
         }
 
         .option-hint {
-          font-size: 0.625rem;
+          font-size: 0.75rem;
           color: var(--color-heading);
           font-weight: 500;
         }
 
-        .option-card.disabled {
-          opacity: 0.5;
-          cursor: not-allowed;
-          pointer-events: none;
+        .scope-grid .option-name { padding-right: 20px; }
+        .scope-notice { font-size: 0.875rem; color: var(--color-text); }
+        .scope-link {
+          display: flex;
+          width: fit-content;
+          align-items: center;
+          min-height: 44px;
+          font-size: 0.875rem;
+          text-decoration: underline;
+          color: var(--pw-ink-1d4ed8);
+        }
+        .scope-link:focus-visible, .option-card:focus-visible, .extra-row input:focus-visible, .btn:focus-visible {
+          outline: 3px solid var(--color-focus-ring);
+          outline-offset: 2px;
         }
 
         .multi-select-hint {
@@ -617,6 +611,7 @@ export default function ConfigurationStep({
 
         .btn {
           display: flex;
+          min-height: 44px;
           align-items: center;
           gap: var(--spacing-sm);
           padding: var(--spacing-sm) var(--spacing-lg);
@@ -629,12 +624,12 @@ export default function ConfigurationStep({
         }
 
         .btn-primary {
-          background: var(--color-primary);
-          color: var(--color-text-inverse);
+          background: var(--color-estimate-action);
+          color: white;
         }
 
-        .btn-primary:hover {
-          background: var(--color-primary-dark);
+        @media (hover: hover) and (pointer: fine) {
+          .btn-primary:enabled:hover { background: var(--color-accent-dark); }
         }
 
         .btn-primary:disabled {
@@ -653,7 +648,12 @@ export default function ConfigurationStep({
           color: var(--color-text);
         }
 
+        @media (prefers-reduced-motion: reduce) {
+          .option-card, .option-check, .toggle-btn, .btn { transition: none; }
+        }
+
         @media (max-width: 640px) {
+          .btn { padding: 8px 12px; }
           .cement-grid,
           .labor-toggle {
             grid-template-columns: 1fr;

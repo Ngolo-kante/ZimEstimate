@@ -13,7 +13,7 @@ import {
   VisionAnalysisResult,
   GeneratedBOQItem,
 } from '@/lib/vision/types';
-import { councilRequiresFullBrickWalls, generateBOQ, laborQuantitiesFor, planFloorArea, pricedPlanAreas } from '@/lib/calculations';
+import { councilRequiresFullBrickWalls, generateBOQ, laborQuantitiesFor, needsExteriorChoice, planFloorArea, pricedPlanAreas } from '@/lib/calculations';
 import { laborLines } from '@/lib/calculations/laborSubstages';
 import { ADD_LATER_ITEMS } from '@/lib/estimators/addLater';
 import { materials, getBestPrice } from '@/lib/materials';
@@ -105,7 +105,7 @@ export type OptionalExtra = { id: string; group: 'site' | 'house'; label: string
  * setup from the catalogue, and the house's own extras (kitchen units,
  * boundary wall, …) priced from this plan with their labour.
  */
-function optionalExtrasFor(rooms: DetectedRoom[], walls: DetectedWall[], config: VisionConfig, windows?: number, doors?: number): OptionalExtra[] {
+export function optionalExtrasFor(rooms: DetectedRoom[], walls: DetectedWall[], config: VisionConfig, windows?: number, doors?: number): OptionalExtra[] {
   const scopes = Array.isArray(config.scope) ? config.scope : [config.scope];
   const site: OptionalExtra[] = scopes.includes('full_house') || scopes.includes('substructure')
     ? TEMPORARY_WORKS_SUGGESTIONS.flatMap((suggestion) => {
@@ -636,6 +636,7 @@ export function useVisionTakeoff() {
   const confirmConfig = useCallback(() => {
     setState((prev) => {
       const config = planPricingConfig(prev);
+      if (needsExteriorChoice(config)) return prev;
       const boqItems = generateBOQ(prev.editedRooms, prev.editedWalls, config, prev.analysisResult?.windows, prev.analysisResult?.doors);
       return { ...prev, config, generatedBOQ: addTemporaryEnablementItems(boqItems, config), step: 'calculating' };
     });
