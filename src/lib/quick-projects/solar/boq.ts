@@ -164,11 +164,15 @@ function batteryUnitPrice(brand: string): { price: number; kwh: number; label: s
 // ─── Main Converter ────────────────────────────────────────────────────────────
 
 export function solarSizingToBOQ(
-  result: SolarSizingResult,
+  result: Pick<SolarSizingResult, 'panelCount' | 'solarArrayKw' | 'inverterKva' | 'batteryKwh'>,
   answers: SolarWizardAnswers & {
     panel_brand?: string;
     inverter_brand?: string;
     battery_brand?: string;
+    /** The explorer buys whole units. The sizing wizard specifies a target in kWh. */
+    battery_units?: number;
+    include_panels?: boolean;
+    include_inverter?: boolean;
     include_transport?: boolean;
     include_install?: boolean;
     /** Defaults to true — a system without protection is not one anyone should quote. */
@@ -191,45 +195,36 @@ export function solarSizingToBOQ(
 
   const panel = panelPrice(pBrand);
   const battery = batteryUnitPrice(bBrand);
-  // Was Math.max(1, ...), which forced a battery into every BOQ even when the
-  // sizing had deliberately allocated none. On a $1,000 budget the explorer
-  // could not fit the $790 battery and allocated zero, then the BOQ added one
-  // anyway — on its own that put the estimate $790 over the budget the user
-  // had just typed in. A system with no battery is a real configuration
-  // (day-use / grid-tie); silently charging for one is not.
-  const batteryUnits = Math.max(0, Math.ceil(result.batteryKwh / battery.kwh));
-  const invPrice = inverterPrice(result.inverterKva, iBrand);
-  const invLabel = inverterLabel(iBrand);
+  const batteryUnits = Math.max(0, answers.battery_units ?? Math.ceil(result.batteryKwh / battery.kwh));
   const systemWatts = result.solarArrayKw * 1000;
+  const items: BOQItem[] = [];
 
-  const items: BOQItem[] = [
-    // ── Hardware Layer ────────────────────────────────────────────────────
-    makeItem(
+  // The sizing wizard includes panels and an inverter by default. The
+  // explorer can explicitly leave either out of the purchase.
+  if (answers.include_panels !== false) {
+    items.push(makeItem(
       'sol_panels', 'Solar Panels',
       `${panel.watt}W ${panel.label} solar panels`,
       result.panelCount, 'each', panel.price,
-      { owned: ownedPanels, notes: `${(result.panelCount * panel.watt / 1000).toFixed(1)}kW total array` }
-    ),
-    makeItem(
+      { owned: ownedPanels, notes: `${result.panelCount * panel.watt / 1000}kW total array` }
+    ));
+  }
+  if (answers.include_inverter !== false) {
+    items.push(makeItem(
       'sol_inverter', 'Inverter',
-      `${result.inverterKva}kVA ${invLabel} hybrid inverter`,
-      1, 'each', invPrice,
+      `${result.inverterKva}kVA ${inverterLabel(iBrand)} hybrid inverter`,
+      1, 'each', inverterPrice(result.inverterKva, iBrand),
       { owned: ownedInverter }
-    ),
-    // Omitted entirely at zero units rather than listed as "× 0" — and the
-    // battery breaker below goes with it, since there is nothing to protect.
-    ...(batteryUnits > 0
-      ? [
-          makeItem(
-            'sol_batteries', 'Batteries',
-            `${battery.kwh}kWh ${battery.label} LiFePO4 × ${batteryUnits}`,
-            batteryUnits, 'each', battery.price,
-            { owned: ownedBatteries, notes: `${(batteryUnits * battery.kwh).toFixed(1)}kWh total storage` }
-          ),
-        ]
-      : []),
-
-  ];
+    ));
+  }
+  if (batteryUnits > 0) {
+    items.push(makeItem(
+      'sol_batteries', 'Batteries',
+      `${battery.kwh}kWh ${battery.label} LiFePO4 × ${batteryUnits}`,
+      batteryUnits, 'each', battery.price,
+      { owned: ownedBatteries, notes: `${+(batteryUnits * battery.kwh).toFixed(2)}kWh total storage` }
+    ));
+  }
 
   // ── Protection Layer (critical for system longevity) ──────────────────────
   //

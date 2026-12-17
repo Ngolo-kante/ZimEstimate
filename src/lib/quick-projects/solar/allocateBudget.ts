@@ -18,6 +18,22 @@ import { solarBalanceOfSystemCost, SOLAR_TRANSPORT_COST, type SolarWiringKit } f
 
 export type Objective = 'economy' | 'balanced' | 'quality';
 
+type Brands = { panelBrand: string; inverterBrand: string; batteryBrand: string };
+
+// Priority supplies defaults only for equipment the buyer hasn't picked.
+export function priorityBrands(objective: Objective, defaults: Brands, picks: Partial<Brands>): Brands {
+  const suggested = objective === 'economy'
+    ? { panelBrand: 'longi', inverterBrand: 'must', batteryBrand: 'dyness' }
+    : objective === 'quality'
+      ? { panelBrand: 'jinko', inverterBrand: 'deye', batteryBrand: 'pylontech' }
+      : defaults;
+  return {
+    panelBrand: picks.panelBrand ?? suggested.panelBrand,
+    inverterBrand: picks.inverterBrand ?? suggested.inverterBrand,
+    batteryBrand: picks.batteryBrand ?? suggested.batteryBrand,
+  };
+}
+
 export interface BudgetAllocation {
   panels: { count: number; brand: PanelOption; cost: number };
   inverter: { kva: number; brand: InverterOption; cost: number };
@@ -26,10 +42,6 @@ export interface BudgetAllocation {
   protection: { cost: number; droppedForBudget: boolean };
   installation: { cost: number; pct: number; isCustom: boolean };
   transport: { cost: number };
-  /** The brand used instead of the selected one, when it gives more storage. */
-  fallbackBattery: BatteryOption | null;
-  /** With a fallback in use: the storage the selected brand would have given. */
-  selectedBrandKwh: number | null;
   /** A cheaper brand that would give more storage than the selected one — offered, not applied. */
   storageOffer: { brand: BatteryOption; kwh: number } | null;
 }
@@ -101,43 +113,17 @@ function allocateSystem({
   }
 
   // ── Step 1: Select inverter ─────────────────────────────────────────────────
-  const inv = inverterSize ?? bestInverterForBudget(
-    enabledCards.inverter ? coreBudget * ratios.inverter : 0,
-    inverterBrand,
-  );
-  const inverterCost = enabledCards.inverter ? inv.price : 0;
+  const inv = enabledCards.inverter
+    ? inverterSize ?? bestInverterForBudget(coreBudget * ratios.inverter, inverterBrand)
+    : { kva: 0, price: 0 };
+  const inverterCost = inv.price;
   const afterInverter = coreBudget - inverterCost;
 
-  // ── Step 2: Smart battery combo — guarantee all 3 when possible ────────────
-  // If selected brand doesn't fit in its proportion, try to reserve at least 1 unit
-  // of the cheapest brand that still leaves room for panels.
-  let batteryUnits = 0;
-  let batteryCost = 0;
-  let fallbackBattery: BatteryOption | null = null;
-
-  if (enabledCards.battery) {
-    const proportionalUnits = Math.floor((coreBudget * ratios.battery) / batteryBrand.unitPrice);
-
-    if (proportionalUnits > 0) {
-      // Selected brand fits proportionally
-      batteryUnits = proportionalUnits;
-      batteryCost = batteryUnits * batteryBrand.unitPrice;
-    } else {
-      // Selected brand too expensive for its proportion — try cheapest brand that
-      // fits and still leaves room for at least 1 panel
-      const cheapest = BATTERY_BRANDS
-        .slice()
-        .sort((a, b) => a.unitPrice - b.unitPrice)
-        .find((b) => afterInverter - b.unitPrice >= panelBrand.pricePerPanel);
-
-      if (cheapest) {
-        // Use cheapest brand for 1 unit, signal to UI via fallbackBattery
-        batteryUnits = 1;
-        batteryCost = cheapest.unitPrice;
-        fallbackBattery = cheapest;
-      }
-    }
-  }
+  // Reserve one of the chosen units if it fits outside its proportional share.
+  // A different brand is priced separately, after the wiring decision.
+  let batteryUnits = enabledCards.battery && batteryBrand.unitPrice <= afterInverter
+    ? Math.max(1, Math.floor((coreBudget * ratios.battery) / batteryBrand.unitPrice))
+    : 0;
 
   // ── Step 3: Panels from their share ────────────────────────────────────────
   //
@@ -147,14 +133,14 @@ function allocateSystem({
   // meant to be proportional, with one of them eating the other two's
   // headroom. Panels are the cheapest unit here, so any rounding error lands
   // on them and the imbalance compounds.
-  const afterBattery = afterInverter - batteryCost;
+  const afterBattery = afterInverter - batteryUnits * batteryBrand.unitPrice;
   const panelBudget = Math.min(coreBudget * ratios.panels, afterBattery);
 
   /* An array the inverter cannot take is not a bigger system, it is wasted
      money. Leftover budget used to pile onto panels with no ceiling, which
      produced an 18.9 kW array on a 12 kVA inverter. 1.3x the inverter rating
      is the usual limit for DC oversizing on a hybrid unit. */
-  const maxPanelsForInverter = Math.max(
+  const maxPanelsForInverter = !enabledCards.inverter ? Infinity : Math.max(
     1,
     Math.floor((inv.kva * 1.3 * 1000) / (panelBrand.watt || 440)),
   );
@@ -162,7 +148,6 @@ function allocateSystem({
   let panelCount = enabledCards.panels && panelBudget >= panelBrand.pricePerPanel
     ? Math.min(maxPanelsForInverter, Math.floor(panelBudget / panelBrand.pricePerPanel))
     : 0;
-  let panelCost = panelCount * panelBrand.pricePerPanel;
 
   // ── Step 5: Price it the way the BOQ will, then make it fit ────────────────
   //
@@ -172,9 +157,8 @@ function allocateSystem({
   // budget the explorer reported $869 allocated and the BOQ came out at
   // $2,139 — the number the user had typed in meant nothing.
   const priceAll = (panels: number, batteries: number) => {
-    const activeBattery = fallbackBattery ?? batteryBrand;
     const panelsCost = panels * panelBrand.pricePerPanel;
-    const batteriesCost = batteries * activeBattery.unitPrice;
+    const batteriesCost = batteries * batteryBrand.unitPrice;
     const hardware = inverterCost + batteriesCost + panelsCost;
     const install = enabledCards.installation
       ? installCustom !== null && installCustom > 0
@@ -211,14 +195,13 @@ function allocateSystem({
         ceiling a large budget would turn entirely into batteries.
      2. Panels, up to what the inverter can take.
      The plain split skips both. */
-  const activeBatBrand = fallbackBattery ?? batteryBrand;
-  const maxStorageKwh = inv.kva * 2;
+  const maxStorageKwh = enabledCards.inverter ? inv.kva * 2 : Infinity;
 
   if (redistribute) {
     while (
       enabledCards.battery &&
-      activeBatBrand.unitPrice > 0 &&
-      (batteryUnits + 1) * activeBatBrand.unitKwh <= maxStorageKwh
+      batteryBrand.unitPrice > 0 &&
+      (batteryUnits + 1) * batteryBrand.unitKwh <= maxStorageKwh
     ) {
       const trial = priceAll(panelCount, batteryUnits + 1);
       if (trial.total > totalBudget) break;
@@ -236,8 +219,6 @@ function allocateSystem({
     }
   }
 
-  panelCost = priced.panelsCost;
-  batteryCost = priced.batteriesCost;
   const installCost = priced.install;
   const installPct =
     installCustom !== null && installCustom > 0 && priced.hardware > 0
@@ -246,23 +227,19 @@ function allocateSystem({
   const isCustom = installCustom !== null && installCustom > 0;
 
   return {
-    panels: { count: panelCount, brand: panelBrand, cost: panelCost },
+    panels: { count: panelCount, brand: panelBrand, cost: priced.panelsCost },
     inverter: { kva: inv.kva, brand: inverterBrand, cost: inverterCost },
-    battery: { units: batteryUnits, brand: fallbackBattery ?? batteryBrand, cost: batteryCost },
+    battery: { units: batteryUnits, brand: batteryBrand, cost: priced.batteriesCost },
     protection: { cost: 0, droppedForBudget: false },
     installation: { cost: Math.round(installCost), pct: installPct, isCustom },
     transport: { cost: transportCost },
-    fallbackBattery,
-    selectedBrandKwh: null,
     storageOffer: null,
   };
 }
 
 const kwhOf = (a: BudgetAllocation) => a.battery.units * a.battery.brand.unitKwh;
 
-/* The cheapest battery by unit price — the substitute when the selected brand
-   would give less storage. */
-const SUBSTITUTE_BATTERY = [...BATTERY_BRANDS].sort((a, b) => a.unitPrice - b.unitPrice)[0];
+const CHEAPEST_BATTERY = [...BATTERY_BRANDS].sort((a, b) => a.unitPrice - b.unitPrice)[0];
 
 /**
  * Sizes the system around each inverter size the budget reaches, and keeps
@@ -275,50 +252,23 @@ const SUBSTITUTE_BATTERY = [...BATTERY_BRANDS].sort((a, b) => a.unitPrice - b.un
  * from, so the best of them cannot fall. Storage decides because it is what
  * people buy solar for here, ahead of inverter headroom most households will
  * not use.
- *
- * The battery brand is the user's. The cheapest brand is used only while the
- * selected one cannot fit at all; when the selected brand fits but a cheaper
- * one would store more, that is returned as an offer for the page to make,
- * not applied. (Applying it was tried: the cheapest brand is also the
- * cheapest per kWh, so it won at every budget and the brand picker — and the
- * battery half of the "Quality" priority — stopped doing anything.)
  */
 function withBestBattery(input: AllocateBudgetInput): BudgetAllocation {
   const base = allocateSystem(input);
+  if (!input.enabledCards.battery || !input.enabledCards.inverter) return base;
 
-  const bestAcrossInverters = (batteryBrand: BatteryOption): BudgetAllocation => {
-    if (!input.enabledCards.inverter) return allocateSystem({ ...input, batteryBrand });
-    const sizes = Object.entries(input.inverterBrand.prices)
-      .map(([kva, price]) => ({ kva: Number(kva), price }))
-      .filter((size) => size.kva <= base.inverter.kva);
-    return sizes
-      .map((inverterSize) => allocateSystem({ ...input, batteryBrand, inverterSize }))
-      .reduce((best, candidate) =>
-        kwhOf(candidate) > kwhOf(best) || (kwhOf(candidate) === kwhOf(best) && candidate.inverter.kva > best.inverter.kva)
-          ? candidate
-          : best,
-      );
-  };
-
-  const chosen = input.enabledCards.battery ? bestAcrossInverters(input.batteryBrand) : base;
-  if (!input.enabledCards.battery || !SUBSTITUTE_BATTERY || SUBSTITUTE_BATTERY.brand === input.batteryBrand.brand) {
-    return chosen;
-  }
-
-  const cheaper = bestAcrossInverters(SUBSTITUTE_BATTERY);
-
-  // The selected brand does not fit at all: the cheaper unit is used, and the
-  // page says the selected one does not fit.
-  if (chosen.fallbackBattery || chosen.battery.units === 0) {
-    const useCheaper = kwhOf(cheaper) > kwhOf(chosen);
-    const result = useCheaper ? cheaper : chosen;
-    return { ...result, fallbackBattery: useCheaper ? SUBSTITUTE_BATTERY : chosen.fallbackBattery, selectedBrandKwh: 0 };
-  }
-
-  // The selected brand fits. Keep it; offer the cheaper one if it stores more.
-  return kwhOf(cheaper) > kwhOf(chosen)
-    ? { ...chosen, storageOffer: { brand: SUBSTITUTE_BATTERY, kwh: kwhOf(cheaper) } }
-    : chosen;
+  return Object.entries(input.inverterBrand.prices)
+    .map(([kva, price]) => ({ kva: Number(kva), price }))
+    .filter((size) => size.kva < base.inverter.kva)
+    .map((inverterSize) => allocateSystem({ ...input, inverterSize }))
+    .reduce((best, candidate) => {
+      if (kwhOf(candidate) !== kwhOf(best)) return kwhOf(candidate) > kwhOf(best) ? candidate : best;
+      // Keep room for a panel before upgrading the inverter.
+      if (candidate.panels.count === 0 || best.panels.count === 0) {
+        if (candidate.panels.count !== best.panels.count) return candidate.panels.count ? candidate : best;
+      }
+      return candidate.inverter.kva > best.inverter.kva ? candidate : best;
+    }, base);
 }
 
 const totalOf = (a: BudgetAllocation) =>
@@ -345,7 +295,7 @@ const totalOf = (a: BudgetAllocation) =>
  * never loses it, and a cheaper kit or labour rate only ever brings it in
  * sooner.
  */
-export function allocateBudget(input: AllocateBudgetInput): BudgetAllocation {
+function allocateSelected(input: AllocateBudgetInput): BudgetAllocation {
   const { totalBudget, enabledCards, laborPct, installCustom, wiringKit = 'full' } = input;
 
   const systemFor = (budget: number) => withBestBattery({
@@ -392,7 +342,9 @@ export function allocateBudget(input: AllocateBudgetInput): BudgetAllocation {
 
   // The kit's cable scales with the array, and the array depends on what is
   // left after the kit — so settle the reserve in a few passes.
-  let reserve = kitFor(withoutWiring) * labourOnKit;
+  // Start with the smallest complete kit. The unwired array can be much
+  // larger, so reserving all its cable can rule out an affordable battery.
+  let reserve = solarBalanceOfSystemCost(enabledCards.panels ? 1 : 0, enabledCards.battery, wiringKit) * labourOnKit;
   let sized = systemFor(totalBudget - reserve);
   for (let pass = 0; pass < 3; pass++) {
     const next = kitFor(sized) * labourOnKit;
@@ -410,4 +362,18 @@ export function allocateBudget(input: AllocateBudgetInput): BudgetAllocation {
 
   if (complete) return wired;
   return { ...withoutWiring, protection: { cost: 0, droppedForBudget: true } };
+}
+
+// Compare finished systems so accepting an offer reproduces the advertised
+// storage even when the cheaper battery frees enough money for the wiring kit.
+export function allocateBudget(input: AllocateBudgetInput): BudgetAllocation {
+  const chosen = allocateSelected(input);
+  if (!input.enabledCards.battery || CHEAPEST_BATTERY.unitPrice >= input.batteryBrand.unitPrice) {
+    return chosen;
+  }
+
+  const cheaper = allocateSelected({ ...input, batteryBrand: CHEAPEST_BATTERY });
+  return kwhOf(cheaper) > kwhOf(chosen)
+    ? { ...chosen, storageOffer: { brand: CHEAPEST_BATTERY, kwh: kwhOf(cheaper) } }
+    : chosen;
 }

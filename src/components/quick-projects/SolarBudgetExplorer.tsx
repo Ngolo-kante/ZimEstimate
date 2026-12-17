@@ -27,7 +27,6 @@ import {
   CaretUp,
   CheckCircle,
   Warning,
-  Info,
   FloppyDisk,
   ShareNetwork,
   FileText,
@@ -49,12 +48,12 @@ import {
   type SolarPackage,
 } from '@/lib/quick-projects/solar/catalog';
 import {
-  solarSizingToBOQ,
   solarBalanceOfSystemCost,
   SOLAR_TRANSPORT_COST,
   type SolarWiringKit,
 } from '@/lib/quick-projects/solar/boq';
-import { allocateBudget, type Objective } from '@/lib/quick-projects/solar/allocateBudget';
+import { budgetBoq } from '@/lib/quick-projects/solar/budgetBoq';
+import { allocateBudget, priorityBrands, type Objective } from '@/lib/quick-projects/solar/allocateBudget';
 import { BACKUP_LOADS, backupHours, describeBackup } from '@/lib/quick-projects/solar/backupHours';
 import {
   decodeSolarExplorerState,
@@ -126,7 +125,7 @@ function PackageCard({
       {/* Header */}
       <div className="flex items-start justify-between gap-3 mb-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="flex-shrink-0 text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--color-border-light)] text-[var(--color-text-secondary)]">
+          <span className="flex-shrink-0 text-xs font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--color-border-light)] text-[var(--color-text-secondary)]">
             {pkg.kva} kVA
           </span>
           <span className="font-semibold text-sm text-[var(--color-text)] truncate">{pkg.name}</span>
@@ -136,7 +135,7 @@ function PackageCard({
             {formatUsd(pkg.price)}
           </span>
           {over && (
-            <span className="text-[10px] font-semibold text-[var(--color-allowance-indicator)]">+{formatUsd(delta)} over</span>
+            <span className="text-xs font-semibold text-[var(--color-allowance-indicator)]">+{formatUsd(delta)} over</span>
           )}
         </div>
       </div>
@@ -145,7 +144,7 @@ function PackageCard({
       <p className="text-xs text-[var(--color-text-secondary)] mb-2">
         {pkg.batteryKwh}kWh battery · {pkg.panelCount}×{pkg.panelWatt}W panels
         {pkg.includesInstall && (
-          <span className="ml-1.5 inline-block text-[10px] font-bold uppercase tracking-wide bg-[var(--color-recommended-bg)] text-[var(--color-recommended-text)] px-1.5 py-0.5 rounded">
+          <span className="ml-1.5 inline-block text-xs font-bold uppercase tracking-wide bg-[var(--color-recommended-bg)] text-[var(--color-recommended-text)] px-1.5 py-0.5 rounded">
             Incl. install
           </span>
         )}
@@ -154,7 +153,7 @@ function PackageCard({
       {/* Appliance chips */}
       <div className="flex flex-wrap gap-1 mb-3">
         {chips.map((chip) => (
-          <span key={chip} className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--color-border-light)] text-[var(--color-text-secondary)] font-medium">
+          <span key={chip} className="text-xs px-2 py-0.5 rounded-full bg-[var(--color-border-light)] text-[var(--color-text-secondary)] font-medium">
             {chip}
           </span>
         ))}
@@ -213,14 +212,14 @@ function KvaGuide({ defaultOpen = false }: { defaultOpen?: boolean }) {
                   <p className="text-xs text-[var(--color-text-secondary)] mb-2">{tier.typicalUse}</p>
                   <div className="flex flex-wrap gap-1 mb-1.5">
                     {tier.canPower.map((item) => (
-                      <span key={item} className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--color-funded-bg)] text-[var(--color-funded-label)] font-medium border border-[var(--color-funded-border-soft)]">
+                      <span key={item} className="text-xs px-2 py-0.5 rounded-full bg-[var(--color-funded-bg)] text-[var(--color-funded-label)] font-medium border border-[var(--color-funded-border-soft)]">
                         ✓ {item}
                       </span>
                     ))}
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {tier.cannotPower.map((item) => (
-                      <span key={item} className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--color-validation-bg)] text-[var(--color-validation-text)] font-medium border border-[var(--color-validation-border-soft)]">
+                      <span key={item} className="text-xs px-2 py-0.5 rounded-full bg-[var(--color-validation-bg)] text-[var(--color-validation-text)] font-medium border border-[var(--color-validation-border-soft)]">
                         ✕ {item}
                       </span>
                     ))}
@@ -292,7 +291,6 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
      named in its shortfall line when the full kit does not fit. */
   const [wiringKit, setWiringKit] = useState<SolarWiringKit>(SOLAR_EXPLORER_DEFAULTS.wiringKit);
 
-  // Enabled cards — protection OFF (user can add), transport OFF (usually bundled)
   // Defaults, and why each is on or off, live in SOLAR_EXPLORER_DEFAULTS —
   // shared with the link preview so the two cannot describe different systems.
   const [enabledCards, setEnabledCards] = useState<Record<string, boolean>>({
@@ -308,10 +306,14 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
      anyone who wants to see the plain proportional split. */
   const [redistribute, setRedistribute] = useState(SOLAR_EXPLORER_DEFAULTS.redistribute);
 
-  // Brand selections (objective hints default brands)
-  const [panelBrand, setPanelBrand] = useState<string>(SOLAR_EXPLORER_DEFAULTS.panelBrand);
-  const [inverterBrand, setInverterBrand] = useState<string>(SOLAR_EXPLORER_DEFAULTS.inverterBrand);
-  const [batteryBrand, setBatteryBrand] = useState<string>(SOLAR_EXPLORER_DEFAULTS.batteryBrand);
+  // Picks from a link, combo or brand button take precedence over priority defaults.
+  const [panelPick, setPanelBrand] = useState<string>();
+  const [inverterPick, setInverterBrand] = useState<string>();
+  const [batteryPick, setBatteryBrand] = useState<string>();
+  const [declinedOffer, setDeclinedOffer] = useState<string>();
+  const { panelBrand, inverterBrand, batteryBrand: priorityBattery } = priorityBrands(objective, SOLAR_EXPLORER_DEFAULTS, {
+    panelBrand: panelPick, inverterBrand: inverterPick, batteryBrand: batteryPick,
+  });
 
   /* Open on the estimate a shared link describes. Read from window.location
      after mount, like the page around it, rather than in the initial state:
@@ -323,8 +325,6 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
     // The link decoder rounds budgets. Validate the original text like a paste.
     const rawBudget = params.get('budget');
     if (rawBudget !== null) setBudgetInput(rawBudget);
-    // setObjective, not setObjectiveAndBrands: the link's own brands must win
-    // over the defaults a priority would otherwise pick.
     if (shared.objective) setObjective(shared.objective);
     if (shared.panelBrand) setPanelBrand(shared.panelBrand);
     if (shared.inverterBrand) setInverterBrand(shared.inverterBrand);
@@ -348,26 +348,37 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
   // Resolve brand objects
   const pBrand = PANEL_BRANDS.find((b) => b.brand === panelBrand) ?? PANEL_BRANDS[1];
   const iBrand = INVERTER_BRANDS.find((b) => b.brand === inverterBrand) ?? INVERTER_BRANDS[0];
+  const sizingInput = useMemo(
+    () => budget === null ? null : {
+      totalBudget: budget,
+      panelBrand: pBrand,
+      inverterBrand: iBrand,
+      enabledCards,
+      objective,
+      installCustom,
+      laborPct,
+      redistribute,
+      wiringKit,
+    },
+    [budget, pBrand, iBrand, enabledCards, objective, installCustom, laborPct, redistribute, wiringKit],
+  );
+
+  /* A default brand the budget cannot buy at all is not the buyer's choice.
+     Battery comes first for buyers here, so the cheaper unit that fits is used
+     instead. A brand the buyer picked is never swapped: it gets the Keep or
+     Switch offer below. */
+  const batteryBrand = useMemo(() => {
+    const preferred = BATTERY_BRANDS.find((b) => b.brand === priorityBattery) ?? BATTERY_BRANDS[2];
+    if (batteryPick || !sizingInput || !enabledCards.battery) return preferred.brand;
+    const trial = allocateBudget({ ...sizingInput, batteryBrand: preferred });
+    return trial.battery.units === 0 && trial.storageOffer ? trial.storageOffer.brand.brand : preferred.brand;
+  }, [priorityBattery, batteryPick, sizingInput, enabledCards.battery]);
   const bBrand = BATTERY_BRANDS.find((b) => b.brand === batteryBrand) ?? BATTERY_BRANDS[2];
 
   // Compute allocation
   const allocation = useMemo(
-    () => {
-      if (budget === null) return null;
-      return allocateBudget({
-        totalBudget: budget,
-        panelBrand: pBrand,
-        inverterBrand: iBrand,
-        batteryBrand: bBrand,
-        enabledCards,
-        objective,
-        installCustom,
-        laborPct,
-        redistribute,
-        wiringKit,
-      });
-    },
-    [budget, pBrand, iBrand, bBrand, enabledCards, objective, installCustom, laborPct, redistribute, wiringKit],
+    () => sizingInput && allocateBudget({ ...sizingInput, batteryBrand: bBrand }),
+    [sizingInput, bBrand],
   );
 
   const totalAllocated = allocation ? (
@@ -380,10 +391,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
   ) : 0;
 
   const remaining = budget === null ? 0 : budget - totalAllocated;
-  /* Every dollar figure on this page is rounded before it is shown. The
-     allocator divides by ratio, so it produces values like $511.1 and $988.1,
-     and a tenth of a cent of false precision next to whole-dollar supplier
-     prices makes the whole estimate look machine-generated. */
+  // Round the headline figures but show the exact price on each equipment row.
   const usd = (value: number) => `${formatUsd(value, { wholeDollars: true })}`;
 
   // Matching pre-built packages — within 10% over budget, sorted by kVA then price
@@ -404,21 +412,6 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
     setExpandedCard((prev) => (prev === id ? null : id));
   }, []);
 
-  // Set objective and update default brands accordingly
-  const setObjectiveAndBrands = (obj: Objective) => {
-    setObjective(obj);
-    if (obj === 'economy') {
-      setInverterBrand('must');
-      setBatteryBrand('dyness');
-      setPanelBrand('longi');   // cheapest panel in ZW market
-    } else if (obj === 'quality') {
-      setInverterBrand('deye');
-      setBatteryBrand('pylontech');
-      setPanelBrand('jinko');
-    }
-    // balanced: keep current selections
-  };
-
   // Select a combo package — pre-fills budget + brands
   const handleSelectCombo = useCallback((pkg: SolarPackage) => {
     setBudget(pkg.price);
@@ -426,7 +419,10 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
     if (pkg.panelBrandKey) setPanelBrand(pkg.panelBrandKey);
     if (pkg.batteryBrandKey) setBatteryBrand(pkg.batteryBrandKey);
     setComboLoaded(pkg.id);
-    budgetRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    budgetRef.current?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      block: 'start',
+    });
   }, []);
 
   // Auto-dismiss combo loaded banner when user edits budget away from loaded price
@@ -446,71 +442,20 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
 
   // Freed budget suggestions — shown when significant unallocated budget exists
   const hasFreedBudget = remaining > 120;
-  const freedSuggestions: string[] = [];
-  if (hasFreedBudget) {
-    if (!enabledCards.transport && remaining >= TRANSPORT_COST) freedSuggestions.push('Enable transport delivery');
-    if (enabledCards.battery && allocation.battery.units < 2) freedSuggestions.push('Add another battery unit');
-    if (enabledCards.panels && allocation.panels.count > 0) freedSuggestions.push('Add more solar panels');
-  }
 
-  const systemKw = formatQuantity((allocation.panels.count * pBrand.watt) / 1000);
+  const systemKw = allocation.panels.count * pBrand.watt / 1000;
   const storageKwh = formatQuantity(allocation.battery.units * allocation.battery.brand.unitKwh);
-  const backupWithFridge = backupHours(
-    allocation.battery.units * allocation.battery.brand.unitKwh,
-    BACKUP_LOADS[1],
-  );
+  const hasInverter = enabledCards.inverter && allocation.inverter.kva > 0;
+  const canBackUp = hasInverter && enabledCards.battery && allocation.battery.units > 0;
+  const backupWithFridge = canBackUp
+    ? backupHours(allocation.battery.units * allocation.battery.brand.unitKwh, BACKUP_LOADS[1])
+    : 0;
+  const offer = allocation.storageOffer;
+  const offerKey = `${budget}-${batteryBrand}-${offer?.kwh}`;
   const zeraTier = getRequiredZeraTier(allocation.panels.count * pBrand.watt);
 
-  // The answers a budget-mode solar estimate carries. Shared by the BOQ build
-  // and by save, which previously described the same estimate in two places.
-  const buildAnswers = () => ({
-    intent: 'budget' as const,
-    backupHours: null,
-    location: '',
-    propertyType: null,
-    appliances: {},
-    simultaneousLoads: { kettleMicrowave: false, pumpWithHouse: false, geyserWithHouse: false },
-    roof: { type: null, shading: null, orientation: '', spaceM2: null },
-    existing: { hasExisting: false, inverterKva: null, batteryKwh: null, panelCount: null, issues: '' },
-    budgetUsd: budget,
-    quote: { totalUsd: null, inverterKva: null, batteryKwh: null, panelCount: null, panelWatt: null, notes: '' },
-  });
-
-  // Generate BOQ
-  const buildBoqItems = () => {
-    const sizingResult = {
-      peakLoadWatts: allocation.inverter.kva * 800,
-      inverterKva: allocation.inverter.kva,
-      batteryKwh: allocation.battery.units * bBrand.unitKwh,
-      solarArrayKw: Number(systemKw),
-      panelCount: allocation.panels.count,
-      dailyEnergyKwh: Number(systemKw) * 5.5 * 0.8,
-      tier: (allocation.inverter.kva <= 3 ? 'small' : allocation.inverter.kva <= 5 ? 'standard' : 'large') as 'small' | 'standard' | 'large',
-      estimatedCostUsd: { low: totalAllocated * 0.9, high: totalAllocated * 1.1 },
-      warnings: [] as string[],
-    };
-
-    const augAnswers = {
-      ...buildAnswers(),
-      panel_brand: panelBrand,
-      inverter_brand: inverterBrand,
-      battery_brand: batteryBrand,
-      include_transport: enabledCards.transport,
-      include_install: enabledCards.installation,
-      // Was never passed, so the BOQ always charged for protection regardless
-      // of the toggle the user had just set.
-      include_protection: enabledCards.protection && allocation.protection.cost > 0,
-      include_contingency: false,
-      /* The rate the user picked, so the saved BOQ charges the labour this page
-         quoted rather than the catalog default. */
-      install_labor_pct: allocation.installation.isCustom ? undefined : laborPct,
-      wiring_kit: wiringKit,
-    };
-
-    return solarSizingToBOQ(sizingResult, augAnswers as Parameters<typeof solarSizingToBOQ>[1]);
-  };
-
-  const generateBOQ = () => setBoqItems(buildBoqItems());
+  const estimate = budgetBoq(allocation, { totalBudget: budget, enabledCards, laborPct, wiringKit });
+  const generateBOQ = () => setBoqItems(estimate.boqItems);
 
   // Saves from the action row rather than from inside the BOQ table, so the
   // three budget tabs offer the same actions in the same place. The dialog that
@@ -518,16 +463,14 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
   // ever called generateBOQ, so nothing was saved.
   const handleSaveProject = async () => {
     if (!onSave) return;
-    const answers = buildAnswers();
-    const items = buildBoqItems();
 
     // Same gap as the borehole explorer: Save called onSave with no auth check,
     // so a signed-out user pressed it and nothing happened at all.
     const signInUrl = gateSaveBehindSignIn({
       isAuthenticated,
       projectType: 'solar',
-      answers: answers as unknown as Record<string, unknown>,
-      boqItems: items,
+      answers: estimate.answers,
+      boqItems: estimate.boqItems,
       labor,
     });
     if (signInUrl) {
@@ -537,7 +480,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
 
     setIsSaving(true);
     try {
-      await onSave({ answers, result: null, boqItems: items, labor, markupPct: 0 } as Parameters<NonNullable<typeof onSave>>[0]);
+      await onSave({ ...estimate, labor, markupPct: 0 });
     } finally {
       setIsSaving(false);
     }
@@ -563,13 +506,10 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
 
     const shareText = [
       `What ${usd(budget)} buys in solar — ZimEstimate`,
-      `${systemKw} kW of panels, ${allocation.inverter.kva} kVA inverter`,
-      // storageKwh reads the battery actually bought. This line used the
-      // selected brand's size, which was wrong whenever the cheaper fallback
-      // battery had been substituted.
-      allocation.battery.units > 0
-        ? `${storageKwh} kWh battery — ${BACKUP_LOADS[1].label} for ${describeBackup(backupWithFridge)} when ZESA is off`
-        : 'No battery at this budget',
+      ...(systemKw ? [`${systemKw} kW of panels`] : []),
+      ...(hasInverter ? [`${allocation.inverter.kva} kVA inverter`] : []),
+      ...(allocation.battery.units > 0 ? [`${storageKwh} kWh battery`] : []),
+      ...(canBackUp ? [`${BACKUP_LOADS[1].label} for ${describeBackup(backupWithFridge)} when ZESA is off`] : []),
       `Total ${usd(totalAllocated)}`,
     ].join('\n');
 
@@ -604,11 +544,11 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
           labor={labor}
           onLaborChange={setLabor}
           isContractor={isContractor}
-          answers={buildAnswers() as unknown as Record<string, unknown>}
+          answers={estimate.answers}
           onSave={
             onSave
               ? (items, markupPct) =>
-                  onSave({ answers: buildAnswers(), result: null, boqItems: items, labor, markupPct } as Parameters<NonNullable<typeof onSave>>[0])
+                  onSave({ ...estimate, boqItems: items, labor, markupPct })
               : undefined
           }
         />
@@ -625,9 +565,11 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
       icon: <SolarPanel size={22} weight="duotone" />,
       enabled: enabledCards.panels,
       cost: allocation.panels.cost,
-      description: allocation.panels.count > 0
-        ? `${allocation.panels.count}x ${pBrand?.watt ?? 440}W ${pBrand?.label ?? 'Solar Panel'} — ${systemKw} kW array`
-        : `${pBrand?.label ?? 'Solar Panel'} · $${pBrand?.pricePerPanel ?? '—'}/panel`,
+      description: !enabledCards.panels
+        ? `${pBrand.label} · switched off`
+        : allocation.panels.count > 0
+          ? `${allocation.panels.count}x ${pBrand.watt}W ${pBrand.label} — ${systemKw} kW array`
+          : `${pBrand.label} · $${pBrand.pricePerPanel}/panel`,
       hasBrandPicker: true,
       hasCustomInput: false,
     },
@@ -638,7 +580,9 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
       icon: <Lightning size={22} weight="duotone" />,
       enabled: enabledCards.inverter,
       cost: allocation.inverter.cost,
-      description: `${allocation.inverter.kva > 0 ? `${allocation.inverter.kva} kVA ` : ''}${iBrand.label} hybrid inverter`,
+      description: hasInverter
+        ? `${allocation.inverter.kva} kVA ${iBrand.label} hybrid inverter`
+        : `${iBrand.label} · switched off`,
       hasBrandPicker: true,
       hasCustomInput: false,
     },
@@ -649,11 +593,13 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
       icon: <BatteryCharging size={22} weight="duotone" />,
       enabled: enabledCards.battery,
       cost: allocation.battery.cost,
-      description: allocation.battery.units > 0
-        ? `${allocation.battery.units}x ${allocation.battery.brand.unitKwh}kWh ${allocation.battery.brand.label} — ${storageKwh} kWh`
-        : `${bBrand.label} · $${bBrand.unitPrice}/${bBrand.unitKwh}kWh`,
+      description: !enabledCards.battery
+        ? `${bBrand.label} · switched off`
+        : allocation.battery.units > 0
+          ? `${allocation.battery.units}x ${bBrand.unitKwh}kWh ${bBrand.label} — ${storageKwh} kWh`
+          : `${bBrand.label} · $${bBrand.unitPrice}/${bBrand.unitKwh}kWh`,
       /* What the kWh figure means to the person buying it. */
-      outcome: allocation.battery.units > 0
+      outcome: canBackUp
         ? `Keeps ${BACKUP_LOADS[1].label} on for ${describeBackup(backupWithFridge)} when ZESA is off`
         : undefined,
       hasBrandPicker: true,
@@ -741,10 +687,8 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
         price: solarBalanceOfSystemCost(allocation.panels.count, allocation.battery.units > 0, 'basic'),
       };
     }
-    if (cardId !== 'battery') return null;
-    const cheapest = [...BATTERY_BRANDS].sort((a, b) => a.unitPrice - b.unitPrice)[0];
-    if (!cheapest || !bBrand || cheapest.unitPrice >= bBrand.unitPrice) return null;
-    return { label: cheapest.label, price: cheapest.unitPrice };
+    if (cardId === 'battery' && offer) return { label: offer.brand.label, price: offer.brand.unitPrice };
+    return null;
   };
 
   const fundedCards = cards.filter((card) => card.enabled && card.cost > 0);
@@ -769,7 +713,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
   const BAND_ORDER = ['system', 'required', 'optional'] as const;
 
   function renderExplorer(results: React.ReactNode) {
-    return <div className="budget-explorer w-full min-w-0 max-w-4xl mx-auto">
+    return <div className="budget-explorer w-full min-w-0 max-w-4xl mx-auto [&_button]:min-h-11!">
       {/* Back button */}
       {onBack && (
         <button
@@ -843,23 +787,24 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
         <p className="text-[0.88rem] tracking-[0.08em] uppercase font-extrabold text-[var(--color-heading)] mb-3">What&apos;s your priority?</p>
         <div className="explorer-grid grid grid-cols-3 gap-2">
           {([
-            { key: 'economy',  label: 'Economy',  sub: 'Best value, proven brands', icon: <Coins size={18} /> },
-            { key: 'balanced', label: 'Balanced',  sub: 'Quality meets budget',      icon: <Scales size={18} /> },
-            { key: 'quality',  label: 'Quality',   sub: 'Premium & long-lasting',    icon: <Star size={18} /> },
+            { key: 'economy',  label: 'Economy',  sub: 'Best value, proven brands', icon: <Coins size={18} weight="duotone" /> },
+            { key: 'balanced', label: 'Balanced',  sub: 'Quality meets budget',      icon: <Scales size={18} weight="duotone" /> },
+            { key: 'quality',  label: 'Quality',   sub: 'Premium & long-lasting',    icon: <Star size={18} weight="duotone" /> },
           ] as const).map(({ key, label, sub, icon }) => (
             <button
               key={key}
               type="button"
-              onClick={() => setObjectiveAndBrands(key)}
+              aria-pressed={objective === key}
+              onClick={() => setObjective(key)}
               className={`choice-btn flex flex-col items-center gap-1.5 p-3 rounded-xl border text-center transition-none ${
                 objective === key
                   ? 'is-selected border-[var(--color-accent)] bg-[var(--color-accent-bg)] ring-2 ring-[var(--color-accent)]/20 text-[var(--color-link-strong)]'
                   : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:border-[var(--color-choice-hover-edge)]'
               }`}
             >
-              <span className={objective === key ? 'text-[var(--color-link)]' : 'text-[var(--color-text-muted)]'}>{icon}</span>
+              <span className="icon-tile grid size-8 place-items-center rounded-lg">{icon}</span>
               <span className="text-sm font-semibold">{label}</span>
-              <span className="text-[11px] text-[var(--color-text-secondary)] leading-tight">{sub}</span>
+              <span className="text-xs text-[var(--color-text-secondary)] leading-tight">{sub}</span>
             </button>
           ))}
         </div>
@@ -926,42 +871,31 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
               on first load and congratulated the user for doing nothing. The
               off switch lives in the allocation bar below instead. */}
 
-          {/* ── Fallback Battery Banner ──────────────────────────────────────── */}
-          {allocation.fallbackBattery && enabledCards.battery && (
-            <div className="flex items-start gap-3 p-4 rounded-xl bg-[var(--color-system-note-bg)] border border-[var(--color-system-note-border)] mb-5">
-              <Info size={18} className="flex-shrink-0 mt-0.5 text-[var(--color-system-note-icon)]" />
-              <div className="text-sm text-[var(--color-system-note-text)] flex-1">
-                <strong>Using {allocation.fallbackBattery.label} batteries for now.</strong>{' '}
-                Your selected <strong>{bBrand.label}</strong> ({formatUsd(bBrand.unitPrice)} a unit) does not fit this budget yet.
-                <br />
+          {offer && declinedOffer !== offerKey && (
+            <div className="p-4 rounded-xl bg-[var(--color-system-note-bg)] border border-[var(--color-system-note-border)] mb-5 text-sm text-[var(--color-system-note-text)]">
+              <p aria-live="polite">
+                {allocation.battery.units === 0
+                  ? <><strong>{bBrand.label} is not funded.</strong> One {bBrand.unitKwh} kWh unit costs {usd(bBrand.unitPrice)}. The estimate includes no battery.</>
+                  : <><strong>{bBrand.label} is selected.</strong> You have {storageKwh} kWh of storage.</>}
+                {' '}{offer.brand.label} costs {usd(offer.brand.unitPrice)} per unit and would give you {formatQuantity(offer.kwh)} kWh within this budget.
+              </p>
+              <div className="flex flex-wrap gap-x-4 mt-1">
                 <button
                   type="button"
-                  onClick={() => setBatteryBrand(allocation.fallbackBattery!.brand)}
-                  className="text-[var(--color-system-note-link)] underline hover:no-underline text-xs font-semibold mt-1 inline-block"
+                  onClick={() => {
+                    setBatteryBrand(batteryBrand);
+                    setDeclinedOffer(offerKey);
+                  }}
+                  className="min-h-11 text-[var(--color-link)] underline text-sm font-semibold"
                 >
-                  Keep {allocation.fallbackBattery.label} as selection
+                  Keep {bBrand.label}
                 </button>
-              </div>
-            </div>
-          )}
-
-          {/* ── More storage with a cheaper brand ─────────────────────────────
-              Offered, never applied: the brand is the user's choice, and the
-              cheapest brand is also cheapest per kWh, so applying it whenever it
-              stored more would override every choice at every budget. */}
-          {allocation.storageOffer && enabledCards.battery && (
-            <div className="flex items-start gap-3 p-4 rounded-xl bg-[var(--color-funded-bg)] border border-[var(--color-funded-border)] mb-5">
-              <BatteryCharging size={18} className="flex-shrink-0 mt-0.5 text-[var(--color-funded-label)]" />
-              <div className="text-sm text-[var(--color-funded-heading)] flex-1">
-                <strong>More storage for the same money:</strong> {allocation.storageOffer.brand.label} batteries would give
-                you {formatQuantity(allocation.storageOffer.kwh)} kWh at this budget, against {storageKwh} kWh with {bBrand.label}.
-                <br />
                 <button
                   type="button"
-                  onClick={() => setBatteryBrand(allocation.storageOffer!.brand.brand)}
-                  className="text-[var(--color-funded-detail)] underline hover:no-underline text-xs font-semibold mt-1 inline-block"
+                  onClick={() => setBatteryBrand(offer.brand.brand)}
+                  className="min-h-11 text-[var(--color-link)] underline text-sm font-semibold"
                 >
-                  Switch to {allocation.storageOffer.brand.label}
+                  Switch to {offer.brand.label}
                 </button>
               </div>
             </div>
@@ -978,12 +912,12 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                 {[
                   { label: 'Solar Array', value: `${systemKw} kW`, show: enabledCards.panels && allocation.panels.count > 0 },
                   { label: 'Panels', value: `${allocation.panels.count}x ${pBrand.watt}W`, show: enabledCards.panels && allocation.panels.count > 0 },
-                  { label: 'Inverter', value: `${allocation.inverter.kva} kVA`, show: enabledCards.inverter },
+                  { label: 'Inverter', value: `${allocation.inverter.kva} kVA`, show: hasInverter },
                   { label: 'Battery', value: `${storageKwh} kWh`, show: enabledCards.battery && allocation.battery.units > 0 },
                   {
                     label: 'Load-shedding',
                     value: backupWithFridge >= 24 ? '24 h+' : `~${backupWithFridge} h with fridge`,
-                    show: enabledCards.battery && allocation.battery.units > 0,
+                    show: canBackUp,
                   },
                   {
                     label: 'Wiring & essentials',
@@ -1011,19 +945,19 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                 <p className="text-xs font-semibold text-[var(--color-choice-label)] mb-1">Assumptions</p>
                 <ul className="text-xs text-[var(--color-link-strong)] space-y-0.5">
                   <li>Prices: Zimbabwe Q1 2026 mid-range market rates</li>
-                  <li>Sun hours: 5.5h/day average (Zimbabwe)</li>
-                  <li>
+                  {systemKw > 0 && <li>Sun hours: 5.5h/day average (Zimbabwe)</li>}
+                  {enabledCards.installation && <li>
                     Installation:{' '}
                     {allocation.installation.isCustom
                       ? "your installer's quoted amount"
                       : `${allocation.installation.pct}% of hardware cost`}
-                  </li>
-                  <li>Battery: LiFePO4 with 90-95% depth of discharge</li>
-                  <li>
+                  </li>}
+                  {allocation.battery.units > 0 && <li>Battery: LiFePO4 with 90-95% depth of discharge</li>}
+                  {canBackUp && <li>
                     Load-shedding hours: 6 LED lights, TV, WiFi, phone charging and a fridge
                     ({BACKUP_LOADS[1].watts}W average), using 81% of the battery after inverter losses.
                     Rounded down.
-                  </li>
+                  </li>}
                   {!enabledCards.transport && (
                     <li className="text-[var(--color-text-secondary)]">Transport not included — enable if your supplier charges separately</li>
                   )}
@@ -1076,7 +1010,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
               return (
                 <div key={band}>
                   <div className="explorer-band-heading mb-2 px-1">
-                    <p className="text-[11px] font-bold uppercase tracking-widest text-[var(--color-text-muted)]">
+                    <p className="text-xs font-bold uppercase tracking-widest text-[var(--color-text-muted)]">
                       {BAND_LABELS[band].title}
                     </p>
                     <p className="text-xs text-[var(--color-text-secondary)]">{BAND_LABELS[band].note}</p>
@@ -1099,7 +1033,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                         }`}
                       >
                         {/* Card header */}
-                        <div className="flex items-center gap-3 p-4">
+                        <div className="flex items-center gap-2 p-3 sm:gap-3 sm:p-4">
                           {/* Toggle switch */}
                           <Switch
                               checked={Boolean(card.enabled)}
@@ -1108,17 +1042,14 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                           />
 
                           {/* Icon + label */}
-                          <div className={`flex-shrink-0 ${card.enabled ? 'text-[var(--color-link)]' : 'text-[var(--color-text-muted)]'}`}>
+                          <div className="icon-tile grid size-8 shrink-0 place-items-center rounded-lg">
                             {card.icon}
                           </div>
                           <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between gap-3">
+                            <div className="flex flex-wrap items-center justify-between gap-x-3">
                               <span className={`font-semibold text-sm ${card.enabled ? 'text-[var(--color-text)]' : 'text-[var(--color-text-secondary)]'}`}>
                                 {card.label}
                               </span>
-                              {/* Rounded: the allocator produces fractions like
-                                  $511.1, which read as false precision next to
-                                  whole-dollar supplier prices. */}
                               <span
                                 className={`text-lg font-bold tabular-nums ${
                                   shortfall !== null
@@ -1129,13 +1060,13 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                                 }`}
                               >
                                 {card.enabled && card.cost > 0
-                                  ? usd(card.cost)
+                                  ? formatUsd(card.cost, { wholeDollars: Number.isInteger(card.cost) })
                                   : shortfall !== null
                                     ? 'Not funded'
                                     : '$0'}
                               </span>
                             </div>
-                            <p className="text-xs text-[var(--color-text-secondary)] mt-0.5 truncate">{card.description}</p>
+                            <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">{card.description}</p>
                             {'outcome' in card && card.outcome && card.enabled && card.cost > 0 && (
                               <p className="mt-1 text-xs font-semibold text-[var(--color-funded-label)]">{card.outcome}</p>
                             )}
@@ -1144,11 +1075,22 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                                  budget wants to know the gap, not that a dash
                                  appeared where a price should be. */
                               <p className="mt-1 text-xs font-semibold text-[var(--color-allowance-detail)]">
-                                The budget ran out before this one — it needs {usd(shortfall)}.
+                                {card.id === 'battery'
+                                  ? `No battery included. Keeping the other items leaves you ${usd(Math.max(0, shortfall - remaining))} short of one ${bBrand.label} unit${enabledCards.installation && !allocation.installation.isCustom ? ' before extra labour' : ''}.`
+                                  : `The budget ran out before this one — it needs ${usd(shortfall)}.`}
                                 {cheaper && (
                                   <> A {cheaper.label} is {usd(cheaper.price)}.</>
                                 )}
                               </p>
+                            )}
+                            {card.id === 'battery' && offer && declinedOffer === offerKey && (
+                              <button
+                                type="button"
+                                onClick={() => setBatteryBrand(offer.brand.brand)}
+                                className="min-h-11 text-xs font-semibold text-[var(--color-link)] underline"
+                              >
+                                Switch to {offer.brand.label} ({formatQuantity(offer.kwh)} kWh)
+                              </button>
                             )}
                           </div>
 
@@ -1156,7 +1098,9 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                           {card.enabled && (card.hasBrandPicker || card.hasCustomInput) && (
                             <button
                               onClick={() => toggleExpand(card.id)}
-                              className="p-1.5 rounded-lg hover:bg-[var(--color-border-light)] text-[var(--color-text-muted)] hover:text-[var(--color-link)] transition-none flex-shrink-0"
+                              aria-label={`${isExpanded ? 'Hide' : 'Show'} ${card.label} options`}
+                              aria-expanded={isExpanded}
+                              className="min-h-11 min-w-11 grid place-items-center rounded-lg hover:bg-[var(--color-border-light)] text-[var(--color-text-muted)] hover:text-[var(--color-link)] transition-none flex-shrink-0"
                             >
                               {isExpanded ? <CaretUp size={16} /> : <CaretDown size={16} />}
                             </button>
@@ -1175,7 +1119,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                                 {card.id === 'panels' && (
                                   <div className="explorer-grid grid grid-cols-2 sm:grid-cols-3 gap-2">
                                     {PANEL_BRANDS.map((b) => (
-                                      <button key={b.brand} type="button" onClick={() => setPanelBrand(b.brand)}
+                                      <button key={b.brand} type="button" aria-pressed={panelBrand === b.brand} onClick={() => setPanelBrand(b.brand)}
                                         className={`choice-btn flex flex-col items-start p-3 rounded-xl border text-left text-sm transition-none ${
                                           panelBrand === b.brand ? 'is-selected border-[var(--color-accent)] bg-[var(--color-accent-bg)] ring-1 ring-[var(--color-accent)]/20' : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-choice-hover-edge)]'
                                         }`}
@@ -1193,14 +1137,14 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                                     {INVERTER_BRANDS.map((b) => {
                                       const price5kva = b.prices[5] ?? Object.values(b.prices)[0];
                                       return (
-                                        <button key={b.brand} type="button" onClick={() => setInverterBrand(b.brand)}
+                                        <button key={b.brand} type="button" aria-pressed={inverterBrand === b.brand} onClick={() => setInverterBrand(b.brand)}
                                           className={`choice-btn flex flex-col items-start p-3 rounded-xl border text-left text-sm transition-none ${
                                             inverterBrand === b.brand ? 'is-selected border-[var(--color-accent)] bg-[var(--color-accent-bg)] ring-1 ring-[var(--color-accent)]/20' : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-choice-hover-edge)]'
                                           }`}
                                         >
                                           <div className="flex w-full items-center justify-between">
                                             <span className="font-semibold text-[var(--color-text)]">{b.label}</span>
-                                            <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded ${
+                                            <span className={`text-xs font-bold uppercase tracking-wider px-1.5 py-0.5 rounded ${
                                               b.tier === 'budget' ? 'bg-[var(--color-recommended-bg)] text-[var(--color-recommended-text)]' : b.tier === 'premium' ? 'bg-[var(--color-premium-tier-bg)] text-[var(--color-premium-tier-text)]' : 'bg-[var(--color-choice-fill)] text-[var(--color-link-strong)]'
                                             }`}>{b.tier}</span>
                                           </div>
@@ -1216,14 +1160,14 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                                 {card.id === 'battery' && (
                                   <div className="explorer-grid grid grid-cols-1 sm:grid-cols-2 gap-2">
                                     {BATTERY_BRANDS.map((b) => (
-                                      <button key={b.brand} type="button" onClick={() => setBatteryBrand(b.brand)}
+                                      <button key={b.brand} type="button" aria-pressed={batteryBrand === b.brand} onClick={() => setBatteryBrand(b.brand)}
                                         className={`choice-btn flex flex-col items-start p-3 rounded-xl border text-left text-sm transition-none ${
                                           batteryBrand === b.brand ? 'is-selected border-[var(--color-accent)] bg-[var(--color-accent-bg)] ring-1 ring-[var(--color-accent)]/20' : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-choice-hover-edge)]'
                                         }`}
                                       >
                                         <div className="flex w-full items-center justify-between">
                                           <span className="font-semibold text-[var(--color-text)]">{b.label}</span>
-                                          <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded ${
+                                          <span className={`text-xs font-bold uppercase tracking-wider px-1.5 py-0.5 rounded ${
                                             b.tier === 'budget' ? 'bg-[var(--color-recommended-bg)] text-[var(--color-recommended-text)]' : b.tier === 'premium' ? 'bg-[var(--color-premium-tier-bg)] text-[var(--color-premium-tier-text)]' : 'bg-[var(--color-choice-fill)] text-[var(--color-link-strong)]'
                                           }`}>{b.tier}</span>
                                         </div>
@@ -1277,7 +1221,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                                               <span className="text-sm font-bold text-[var(--color-text)]">{option.title}</span>
                                               <span className="text-sm font-bold tabular-nums text-[var(--color-text)]">{usd(price)}</span>
                                             </span>
-                                            <span className="mt-0.5 block text-[11px] leading-relaxed text-[var(--color-text-secondary)]">
+                                            <span className="mt-0.5 block text-xs leading-relaxed text-[var(--color-text-secondary)]">
                                               {option.note}
                                             </span>
                                           </button>
@@ -1314,7 +1258,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                                               <span className="block text-sm font-bold text-[var(--color-text)]">
                                                 {Math.round(option.pct * 100)}%
                                               </span>
-                                              <span className="block text-[11px] text-[var(--color-text-secondary)]">
+                                              <span className="block text-xs text-[var(--color-text-secondary)]">
                                                 {option.note}
                                               </span>
                                             </button>
@@ -1338,7 +1282,8 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                                           )} (${Math.round(laborPct * 100)}%)`}
                                           value={installCustom ?? ''}
                                           onChange={(e) => setInstallCustom(e.target.value === '' ? null : Math.max(0, Number(e.target.value)))}
-                                          className="flex-1 rounded-xl border border-[var(--color-border)] px-3 py-2 text-sm font-semibold text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]/30 focus:border-[var(--color-choice-focus)]"
+                                          aria-label="Installation quote in USD"
+                                          className="min-h-11! min-w-0 flex-1 rounded-xl border border-[var(--color-border)] px-3 py-2 text-base font-semibold text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]/30 focus:border-[var(--color-choice-focus)]"
                                         />
                                         {installCustom !== null && (
                                           <button
@@ -1380,7 +1325,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
               <p className="text-xs text-[var(--color-text-secondary)] mb-4">Real Zimbabwe market combos — click to load into the explorer.</p>
               {packageGroups.map((group) => (
                 <div key={group.label} className="mb-4">
-                  <p className="text-[11px] font-bold uppercase tracking-widest text-[var(--color-text-muted)] mb-2">{group.label}</p>
+                  <p className="text-xs font-bold uppercase tracking-widest text-[var(--color-text-muted)] mb-2">{group.label}</p>
                   <div className="explorer-grid grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {group.packages.map((pkg) => (
                       <PackageCard
@@ -1427,7 +1372,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                 <div className="explorer-grid grid grid-cols-2 gap-3 mb-4">
                   {/* Ideal column */}
                   <div className="stat-box p-3 rounded-xl bg-[var(--color-surface)] border border-[var(--color-allowance-border)]">
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-[var(--color-allowance-value)] mb-2">Ideal</p>
+                    <p className="text-xs font-bold uppercase tracking-widest text-[var(--color-allowance-value)] mb-2">Ideal</p>
                     <div className="space-y-1.5 text-sm">
                       <div className="flex justify-between">
                         <span className="text-[var(--color-text-secondary)]">Array</span>
@@ -1450,7 +1395,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
 
                   {/* Current column */}
                   <div className="stat-box p-3 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)]">
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-[var(--color-text-muted)] mb-2">Your Budget</p>
+                    <p className="text-xs font-bold uppercase tracking-widest text-[var(--color-text-muted)] mb-2">Your Budget</p>
                     <div className="space-y-1.5 text-sm">
                       <div className="flex justify-between">
                         <span className="text-[var(--color-text-secondary)]">Array</span>

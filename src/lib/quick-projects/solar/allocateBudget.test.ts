@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { allocateBudget, type BudgetAllocation, type Objective } from './allocateBudget';
+import { budgetBoq } from './budgetBoq';
 import { solarBalanceOfSystemCost } from './boq';
 import { BATTERY_BRANDS, INVERTER_BRANDS, PANEL_BRANDS } from './catalog';
 
@@ -89,7 +90,7 @@ describe('the solar budget split', () => {
   it('drops the wiring kit before it drops the battery', () => {
     // The original bug: on $1,000 the wiring kit was paid first and the
     // battery got nothing.
-    const result = allocate(1000);
+    const result = allocate(1000, { battery: pick(BATTERY_BRANDS, 'svolt') });
     expect(result.battery.units).toBeGreaterThan(0);
     expect(result.panels.count).toBeGreaterThan(0);
     expect(result.protection.droppedForBudget).toBe(true);
@@ -128,10 +129,7 @@ describe('the solar budget split', () => {
 
     for (const battery of ['dyness', 'pylontech', 'must', 'svolt'] as const) {
       it(`never falls with the same battery — ${battery}`, () => {
-        // Two steps may cost storage, both deliberate: the wiring arriving
-        // (an installable system over a bigger one that is not), and the
-        // selected brand taking over from the cheap stand-in once it fits —
-        // the user's brand choice is kept, with the cheaper option offered.
+        // Adding wiring can trade some storage for an installable system.
         const points = sweep({ battery: pick(BATTERY_BRANDS, battery) });
         for (let i = 1; i < points.length; i++) {
           const [before, after] = [points[i - 1], points[i]];
@@ -150,7 +148,7 @@ describe('the solar budget split', () => {
       for (const battery of ['dyness', 'pylontech', 'byd'] as const) {
         const result = allocate(7500, { battery: pick(BATTERY_BRANDS, battery) });
         expect(result.battery.brand.brand, battery).toBe(battery);
-        expect(result.fallbackBattery, battery).toBeNull();
+        expect(result.battery.units, battery).toBeGreaterThan(0);
       }
     });
 
@@ -161,11 +159,16 @@ describe('the solar budget split', () => {
       expect(result.storageOffer?.kwh ?? 0).toBeGreaterThan(kwhOf(result));
     });
 
-    it('stands in a cheaper unit when the chosen brand does not fit at all', () => {
-      const result = allocate(1000, { battery: pick(BATTERY_BRANDS, 'byd') });
-      expect(result.battery.units).toBeGreaterThan(0);
-      expect(result.fallbackBattery).not.toBeNull();
-      expect(result.selectedBrandKwh).toBe(0);
+    it.each(['byd', 'pylontech', 'dyness'])('keeps an unfunded %s until the buyer accepts Svolt', (brand) => {
+      const battery = pick(BATTERY_BRANDS, brand);
+      const result = allocate(1000, { battery });
+      expect(result.battery).toEqual({ brand: battery, units: 0, cost: 0 });
+      expect(result.storageOffer?.brand.brand).toBe('svolt');
+
+      const accepted = allocate(1000, { battery: result.storageOffer!.brand });
+      expect(accepted.battery.units).toBeGreaterThan(0);
+      expect(kwhOf(accepted)).toBe(result.storageOffer!.kwh);
+      expect(totalOf(accepted)).toBeLessThanOrEqual(1000);
     });
   });
 
@@ -290,11 +293,22 @@ describe('the solar budget split', () => {
     });
   });
 
-  it('falls back to a cheaper battery rather than none', () => {
-    // Pylontech at $1,350 a unit does not fit a $1,000 budget's battery share;
-    // the user should still end up with storage.
-    const result = allocate(1000, { battery: pick(BATTERY_BRANDS, 'pylontech') });
-    expect(result.battery.units).toBeGreaterThan(0);
-    expect(result.fallbackBattery).not.toBeNull();
+  it('ignores a retained inverter size when the inverter is switched off', () => {
+    const enabledCards = { ...ALL_ON, inverter: false };
+    const input = { enabledCards, totalBudget: 5000, laborPct: 0.15 };
+    const allocation = allocate(5000, { enabled: enabledCards });
+    const retained = { ...allocation, inverter: { ...allocation.inverter, kva: 5 } };
+    const estimate = budgetBoq(retained, input);
+    expect(estimate.answers.include_inverter).toBe(false);
+    expect(estimate.boqItems.some(item => item.id === 'sol_inverter')).toBe(false);
+    expect(estimate).toEqual(budgetBoq(allocation, input));
+  });
+
+  it('offers only storage the alternative can deliver after wiring is priced', () => {
+    for (const budget of BUDGETS) {
+      const { storageOffer } = allocate(budget);
+      if (!storageOffer) continue;
+      expect(kwhOf(allocate(budget, { battery: storageOffer.brand }))).toBe(storageOffer.kwh);
+    }
   });
 });
