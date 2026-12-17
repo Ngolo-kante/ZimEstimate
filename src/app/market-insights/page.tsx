@@ -7,7 +7,6 @@ import MainLayout from '@/components/layout/MainLayout';
 import Input from '@/components/ui/Input';
 import { useCurrency } from '@/components/ui/CurrencyToggle';
 import { supabase } from '@/lib/supabase';
-import { Database } from '@/lib/database.types';
 import { useReveal } from '@/hooks/useReveal';
 import {
   TrendUp,
@@ -32,8 +31,8 @@ import {
   materials,
   getBestPrice,
 } from '@/lib/materials';
-import { MANUAL_PRICE_SOURCE, selectPublishedObservation } from '@/lib/pricing/publishedPrice';
-import { priceMove } from '@/lib/pricing/priceTrend';
+import type { PublishedObservation } from '@/lib/pricing/publishedPrice';
+import { marketSnapshot, TREND_MIN_GAP_DAYS, TREND_MAX_GAP_DAYS } from '@/lib/pricing/priceTrend';
 import { mergeCatalog } from '@/lib/catalog/mergeCatalog';
 import { loadCatalogRows } from '@/lib/catalog/useCatalog';
 
@@ -56,21 +55,30 @@ const categories = [
   { id: 'labor', label: 'Labour', icon: HardHat },
 ];
 
-interface MarketItem {
-  id: string;
-  name: string;
-  category: string;
-  unit: string;
-  /** null when no source has priced this material yet. */
-  priceUsd: number | null;
-  priceZwg: number | null;
-  /** null when there is not enough history to compute a real change. */
-  change: number | null;
-  trend: 'up' | 'down' | 'stable' | null;
-  lastUpdated: string | null;
-}
+const comparisonWindow = `${TREND_MIN_GAP_DAYS}–${TREND_MAX_GAP_DAYS} days`;
+const marketDate = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Harare',
+});
 
-type PriceObservation = Database['public']['Tables']['price_observations']['Row'];
+async function loadObservations(signal: AbortSignal): Promise<PublishedObservation[] | null> {
+  // A single capped response can drop the older half of a comparison.
+  const rows: PublishedObservation[] = [];
+  const pageSize = 1000;
+  while (!signal.aborted) {
+    const { data, error } = await supabase
+      .from('price_observations')
+      .select('id, material_key, price_usd, price_zwg, unit, source_name, supplier_name, scraped_at, review_status')
+      .in('review_status', ['auto', 'confirmed'])
+      .order('scraped_at', { ascending: false })
+      .order('id')
+      .range(rows.length, rows.length + pageSize - 1)
+      .abortSignal(signal);
+    if (error || !data) return null;
+    rows.push(...data);
+    if (data.length < pageSize) return rows;
+  }
+  return null;
+}
 
 function PriceDisplay({ priceUsd, priceZwg }: { priceUsd: number; priceZwg: number | null }) {
   const { formatPrice } = useCurrency();
@@ -91,128 +99,68 @@ export default function MarketInsightsPage() {
   // with no price yet.
   const [focus, setFocus] = useState<'none' | 'movers' | 'unpriced'>('none');
 
-  // Dynamic price data state
-  const [marketPrices, setMarketPrices] = useState<MarketItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [sourceCount, setSourceCount] = useState<number | null>(null);
+  const [snapshot, setSnapshot] = useState<ReturnType<typeof marketSnapshot> | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const isLoading = snapshot === null;
+  const failed = snapshot?.sourceCount === null;
+  const {
+    items: marketPrices = [], measured = 0, avgChange = null, risingCount, fallingCount, sourceCount,
+  } = snapshot ?? {};
 
   useReveal({ deps: [marketPrices.length, selectedCategory, isLoading] });
 
-  // Initialize with static data then fetch updates
   useEffect(() => {
-    const fetchPrices = async () => {
-      setIsLoading(true);
-
-      // Baseline from the catalogue. Trend is left null here and only filled in
-      // from real weekly history below.
-      //
-      // This previously invented its own market data: the trend came from
-      // `trends[index % 3]` and the percentage from a hardcoded array indexed by
-      // position in the list. Those fake numbers also fed the "Market Trend" and
-      // "Price Movers" headline stats, so a page captioned "Real-time
-      // construction material prices tracked across Zimbabwe" was reporting
-      // movements that had never happened.
-      // The catalog as an admin has edited it: renamed, added, hidden.
-      const catalog = mergeCatalog(materials, await loadCatalogRows()).filter((m) => !m.hidden);
-      const baseItems: MarketItem[] = catalog.map((m) => {
-        const bestPrice = getBestPrice(m.id);
-
+    const controller = new AbortController();
+    async function fetchPrices() {
+      let catalog = materials;
+      let observations: PublishedObservation[] | null = null;
+      try {
+        catalog = mergeCatalog(materials, await loadCatalogRows());
+        observations = await loadObservations(controller.signal);
+      } catch (error) {
+        if (!controller.signal.aborted) console.error('Failed to fetch market prices:', error);
+      }
+      if (controller.signal.aborted) return;
+      const baseItems = catalog.filter(m => !m.hidden).map(({ id, name, category, unit }) => {
+        const bestPrice = getBestPrice(id);
         return {
-          id: m.id,
-          name: m.name,
-          category: m.category,
-          unit: m.unit,
+          id, name, category, unit,
           priceUsd: bestPrice?.priceUsd ?? null,
           priceZwg: bestPrice?.priceZwg ?? null,
-          change: null,
-          trend: null,
           lastUpdated: bestPrice?.lastUpdated ?? null,
         };
       });
+      setSnapshot(marketSnapshot(baseItems, observations));
+    }
 
-      // 2. Overlay scraped observations, newest per material.
-      try {
-        const { data } = await supabase
-          .from('price_observations')
-          .select('*')
-          .in('review_status', ['auto', 'confirmed'])
-          .order('scraped_at', { ascending: false });
-
-        const observations = data as PriceObservation[] | null;
-
-        if (observations && observations.length > 0) {
-          baseItems.forEach(item => {
-            const obs = selectPublishedObservation(
-              observations.filter((row) => row.material_key === item.id),
-              item.unit, item.priceUsd,
-            );
-            if (!obs || obs.price_usd === null) return;
-
-            item.priceUsd = obs.price_usd;
-            item.priceZwg = obs.price_zwg;
-            if (obs.scraped_at) item.lastUpdated = obs.scraped_at;
-
-            // 3. Movement: this price against the one recorded about a month
-            // or more before it. Nothing to compare with → stays null and
-            // reads "No history", never a number nobody measured.
-            const move = priceMove(
-              { priceUsd: obs.price_usd, at: obs.scraped_at },
-              observations.filter((row) => row.material_key === item.id),
-            );
-            if (move) {
-              item.change = move.changePercent;
-              item.trend = move.trend;
-            }
-          });
-
-          // 4. The sources behind the current numbers: distinct suppliers
-          // and sites seen in the last 30 days (ZimEstimate counts as one).
-          const monthAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-          const recent = observations.filter((row) => new Date(row.scraped_at).getTime() >= monthAgo);
-          setSourceCount(new Set(recent.map((row) => (row.source_name === MANUAL_PRICE_SOURCE ? 'ZimEstimate' : row.source_name || row.supplier_name || 'unnamed'))).size);
-        } else {
-          setSourceCount(0);
-        }
-      } catch (err) {
-        console.error('Failed to fetch observations:', err);
-        setSourceCount(0);
-      }
-
-      setMarketPrices(baseItems);
-      setIsLoading(false);
-    };
-
-    fetchPrices();
-  }, []);
+    void fetchPrices();
+    return () => controller.abort();
+  }, [attempt]);
 
   const filteredMaterials = marketPrices
     .filter((m) => selectedCategory === 'all' || (isLaborCategory(selectedCategory) ? isLaborCategory(m.category) : m.category === selectedCategory))
     .filter((m) => focus === 'none'
-      || (focus === 'movers' ? m.trend === 'up' || m.trend === 'down' : m.priceUsd === null || m.priceUsd <= 0))
+      || (focus === 'movers' ? m.move?.trend === 'up' || m.move?.trend === 'down' : m.priceUsd === null || m.priceUsd <= 0))
     .filter((m) => m.name.toLowerCase().includes(searchQuery.toLowerCase()))
     .sort((a, b) => {
       if (sortBy === 'price') return (b.priceUsd ?? -1) - (a.priceUsd ?? -1);
-      if (sortBy === 'change') return (b.change ?? -Infinity) - (a.change ?? -Infinity);
+      if (sortBy === 'change') return (b.move?.changePercent ?? -Infinity) - (a.move?.changePercent ?? -Infinity);
       return a.name.localeCompare(b.name);
     });
 
-  // Averaged over the items that actually have measured movement, not the
-  // whole list — otherwise every material still awaiting history would be
-  // silently counted as 0% and drag the figure toward zero.
-  const measured = marketPrices.filter((m) => m.change !== null);
-  const avgChange = measured.length > 0
-    ? measured.reduce((sum, m) => sum + (m.change ?? 0), 0) / measured.length
-    : null;
-  const risingCount = marketPrices.filter((m) => m.trend === 'up').length;
   const pricedCount = marketPrices.filter((m) => m.priceUsd !== null && m.priceUsd > 0).length;
-  const fallingCount = marketPrices.filter((m) => m.trend === 'down').length;
+  const coverage = isLoading ? 'Checking sources…'
+    : failed ? 'Source count unavailable'
+    : snapshot.empty ? 'No market prices reported. Showing catalogue prices where available.'
+    : `${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'} updated in the last 30 days`;
 
   /** The cards act on the list below them; take the reader there. */
   const showList = (next: { focus?: typeof focus; sort?: typeof sortBy }) => {
     if (next.focus !== undefined) setFocus(next.focus);
     if (next.sort) setSortBy(next.sort);
     setSelectedCategory('all');
-    document.getElementById('price-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    document.getElementById('price-list')?.scrollIntoView({ behavior: reducedMotion ? 'instant' : 'smooth', block: 'start' });
   };
   const FOCUS_LABEL: Record<Exclude<typeof focus, 'none'>, string> = {
     movers: 'Materials whose price moved',
@@ -234,20 +182,30 @@ export default function MarketInsightsPage() {
           </div>
         </div>
 
+        {failed && (
+          <div className="request-error" role="alert">
+            <span>We couldn’t load market prices. Showing catalogue prices where available.</span>
+            <button type="button" onClick={() => { setSnapshot(null); setAttempt(n => n + 1); }}>
+              Retry
+            </button>
+          </div>
+        )}
+
         {/* Summary Stats — each one opens the part of the list it describes. */}
         <div className="stats-row">
           <button type="button" className="stat-card reveal" data-delay="1"
-            onClick={() => showList({ focus: 'none', sort: 'change' })}
-            aria-label="Sort the price list by change">
-            <div className="stat-icon up">
-              <ChartLineUp size={24} weight="fill" />
+            onClick={() => showList({ focus: 'none', sort: 'change' })}>
+            <div className="stat-icon icon-tile">
+              <ChartLineUp size={24} weight="duotone" />
             </div>
             <div>
               <p className="stat-label">Market Trend</p>
               {avgChange === null ? (
                 <>
                   <p className="stat-value neutral">&mdash;</p>
-                  <p className="stat-period">Shows once a price has been checked twice, a month apart. Prices are checked weekly.</p>
+                  <p className="stat-period">
+                    {failed ? 'Trend unavailable' : `Needs two prices for the same unit, ${comparisonWindow} apart.`}
+                  </p>
                 </>
               ) : (
                 <>
@@ -255,7 +213,7 @@ export default function MarketInsightsPage() {
                     {avgChange >= 0 ? '+' : ''}{avgChange.toFixed(1)}%
                   </p>
                   <p className="stat-period">
-                    Average change across {measured.length} tracked {measured.length === 1 ? 'material' : 'materials'}
+                    Average for {measured} {measured === 1 ? 'material' : 'materials'} with prices {comparisonWindow} apart
                   </p>
                 </>
               )}
@@ -267,15 +225,16 @@ export default function MarketInsightsPage() {
             onClick={() => showList({ focus: focus === 'movers' ? 'none' : 'movers', sort: 'change' })}
             aria-pressed={focus === 'movers'}>
             <div className="stat-icon icon-tile">
-              <Storefront size={24} weight="fill" />
+              <Storefront size={24} weight="duotone" />
             </div>
             <div>
               <p className="stat-label">Price Movers</p>
               <p className="stat-value neutral">
-                {measured.length === 0 ? <>&mdash;</> : <>{risingCount} <span className="sub">up</span> · {fallingCount} <span className="sub">down</span></>}
+                {measured === 0 ? <>&mdash;</> : <>{risingCount} <span className="sub">up</span> · {fallingCount} <span className="sub">down</span></>}
               </p>
               <p className="stat-period">
-                {measured.length === 0 ? 'No price changes recorded yet' : `Of ${measured.length} materials with price history`}
+                {isLoading ? 'Checking prices…' : failed ? 'Price changes unavailable' : measured === 0 ? 'No comparable prices yet'
+                  : `Of ${measured} ${measured === 1 ? 'material' : 'materials'} with comparable prices`}
               </p>
               <span className="stat-action">{focus === 'movers' ? 'Show everything' : 'Show the movers'} &rarr;</span>
             </div>
@@ -285,21 +244,17 @@ export default function MarketInsightsPage() {
             onClick={() => showList({ focus: focus === 'unpriced' ? 'none' : 'unpriced' })}
             aria-pressed={focus === 'unpriced'}>
             <div className="stat-icon icon-tile">
-              <DatabaseIcon size={24} weight="fill" />
+              <DatabaseIcon size={24} weight="duotone" />
             </div>
             <div>
               <p className="stat-label">Data Coverage</p>
               <p className="stat-value neutral">
-                {pricedCount} <span className="sub">of {marketPrices.length} priced</span>
+                {isLoading ? <>&mdash;</> : <>{pricedCount} <span className="sub">of {marketPrices.length} priced</span></>}
               </p>
-              <p className="stat-period">
-                {sourceCount === null
-                  ? 'Checking sources…'
-                  : sourceCount > 0
-                    ? `${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'} updated in the last 30 days`
-                    : 'Reference prices — no live updates in the last 30 days'}
-              </p>
-              <span className="stat-action">{focus === 'unpriced' ? 'Show everything' : `See the ${marketPrices.length - pricedCount} not priced`} &rarr;</span>
+              <p className="stat-period" role="status">{coverage}</p>
+              <span className="stat-action">
+                {focus === 'unpriced' ? 'Show everything' : isLoading ? 'Show unpriced materials' : `See the ${marketPrices.length - pricedCount} not priced`} &rarr;
+              </span>
             </div>
           </button>
         </div>
@@ -388,7 +343,7 @@ export default function MarketInsightsPage() {
                       <tr>
                         <th className="col-name">Material</th>
                         <th className="col-price">Current Price</th>
-                        <th className="col-trend">Trend (30d)</th>
+                        <th className="col-trend">Trend</th>
                         <th className="col-updated">Updated</th>
                       </tr>
                     </thead>
@@ -409,26 +364,31 @@ export default function MarketInsightsPage() {
                             ) : (
                               <div className="price-tag">
                                 <PriceDisplay priceUsd={material.priceUsd} priceZwg={material.priceZwg} />
+                                {material.isCatalogue && <span className="price-note">Catalogue price</span>}
                               </div>
                             )}
                           </td>
-                          <td data-label="Trend (30d)" className="col-trend">
-                            {material.trend === null ? (
-                              <span className="no-data">No history</span>
+                          <td data-label="Trend" className="col-trend">
+                            {!material.move ? (
+                              <span className="no-data">{failed ? 'Unavailable' : 'No comparison'}</span>
                             ) : (
-                              <div className={`trend-badge ${material.trend}`}>
-                                {material.trend === 'up' ? <TrendUp size={14} weight="bold" /> :
-                                  material.trend === 'down' ? <TrendDown size={14} weight="bold" /> :
-                                    <div className="dash" />}
-                                <span>
-                                  {material.trend === 'stable' ? 'Stable' : `${Math.abs(material.change ?? 0)}%`}
-                                </span>
+                              <div>
+                                <div className={`trend-badge ${material.move.trend}`}>
+                                  {material.move.trend === 'up' ? <TrendUp size={14} weight="bold" /> :
+                                    material.move.trend === 'down' ? <TrendDown size={14} weight="bold" /> :
+                                      <div className="dash" />}
+                                  <span>
+                                    {material.move.trend === 'stable' ? 'Stable' :
+                                      `${material.move.changePercent > 0 ? '+' : ''}${material.move.changePercent}%`}
+                                  </span>
+                                </div>
+                                <span className="price-note">Since {marketDate.format(new Date(material.move.since))}</span>
                               </div>
                             )}
                           </td>
                           <td data-label="Updated" className="col-updated">
                             {material.lastUpdated
-                              ? new Date(material.lastUpdated).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+                              ? marketDate.format(new Date(material.lastUpdated))
                               : <span className="no-data">&mdash;</span>}
                           </td>
                         </tr>
@@ -454,6 +414,7 @@ export default function MarketInsightsPage() {
 
       <style jsx>{`
         .market-page {
+          --color-accent: #1d4ed8;
           max-width: var(--container-max);
           margin: 0 auto;
           padding: var(--space-8) var(--container-padding);
@@ -484,6 +445,37 @@ export default function MarketInsightsPage() {
           font-size: var(--text-lg);
           margin: 0;
         }
+
+        .request-error {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 12px;
+          padding: 16px;
+          margin-bottom: 16px;
+          color: var(--color-text);
+          background: var(--color-surface);
+          border: 1px solid var(--color-border-light);
+          border-radius: 12px;
+        }
+
+        .request-error button {
+          min-height: 44px;
+          padding: 8px 16px;
+          border-radius: 8px;
+          background: var(--color-accent);
+          color: white;
+          font-weight: 600;
+          cursor: pointer;
+        }
+
+        .request-error button:focus-visible, .sort-control select:focus-visible {
+          outline: 3px solid var(--color-accent);
+          outline-offset: 2px;
+        }
+
+        .focus-chip, .category-pill, .sort-control select { min-height: 44px; }
 
         /* Stats Cards */
         .stats-row {
@@ -561,7 +553,6 @@ export default function MarketInsightsPage() {
           flex-shrink: 0;
         }
 
-        .stat-icon.up { background: rgba(22, 163, 74, 0.1); color: var(--color-emerald); }
         .stat-icon.neutral { background: var(--color-mist); color: var(--color-slate-light); }
         .stat-icon.blue { background: rgba(46, 108, 246, 0.1); color: var(--color-accent); }
 
@@ -797,6 +788,15 @@ export default function MarketInsightsPage() {
           font-size: var(--text-sm);
         }
 
+        .price-note {
+          display: block;
+          margin-top: 4px;
+          color: var(--color-text-secondary);
+          font: 400 0.75rem/1.4 var(--font-body);
+        }
+
+        .price-note, .col-updated, .trend-badge, .stat-value { font-variant-numeric: tabular-nums; }
+
         .trend-badge {
           display: inline-flex;
           align-items: center;
@@ -847,6 +847,9 @@ export default function MarketInsightsPage() {
         /* :global() because these are next/link anchors — styled-jsx never
            lands its scope class on them, so an unwrapped rule matches nothing. */
         .join-cta__actions :global(a) {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
           font-size: var(--text-sm);
           font-weight: 600;
           color: var(--color-accent);
@@ -872,6 +875,9 @@ export default function MarketInsightsPage() {
 
         .market-disclaimer p { margin: 0; }
         .quote-link {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
           color: var(--color-accent);
           font-weight: var(--font-medium);
           text-decoration: none;
@@ -966,7 +972,6 @@ export default function MarketInsightsPage() {
           .stats-row { gap: 10px; }
           .stat-card { padding: 12px; }
           .stat-card.active { border-color: var(--color-gold-ink); box-shadow: inset 0 0 0 1px var(--color-gold-ink); }
-          .stat-card.active .stat-icon { background: var(--color-selected-surface); color: var(--color-selected-ink); }
           .pills-container { padding: 4px; }
           .category-pill, .sort-control select {
             min-height: 44px;
@@ -987,10 +992,14 @@ export default function MarketInsightsPage() {
           }
         }
 
-                @media (prefers-reduced-motion: reduce) {
-                    @keyframes spin { from { opacity: .5; } to { opacity: 1; } }
-                }
-            `}</style>
+        @media (pointer: coarse) {
+          .sort-control select, .search-box :global(input) { font-size: 16px; }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .spinner { animation: none; }
+        }
+      `}</style>
     </MainLayout>
   );
 }
