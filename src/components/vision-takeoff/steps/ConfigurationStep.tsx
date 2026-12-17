@@ -22,6 +22,7 @@ import {
   BRICK_INFO,
   CEMENT_INFO,
   SCOPE_INFO,
+  normalizeConfigToArrays,
 } from '@/lib/vision/types';
 import type { OptionalExtra } from '@/hooks/useVisionTakeoff';
 
@@ -35,6 +36,111 @@ interface ConfigurationStepProps {
   /** Optional extras with their prices; unticked ones are left out of the BOQ. */
   extras?: OptionalExtra[];
   onToggleExtra?: (id: string) => void;
+}
+
+function MaterialChoices<T extends string>({ label, options, selected, info, onChange }: {
+  label: string;
+  options: T[];
+  selected: T[];
+  info: Record<T, { name: string; description: string; bricksPerSqm?: number }>;
+  onChange: (choices: T[]) => void;
+}) {
+  const [primary, next] = selected;
+  const statusId = options[0] + '-costing-status';
+  const toggle = (id: T) => {
+    if (!selected.includes(id)) onChange([...selected, id]);
+    else if (selected.length > 1) onChange(selected.filter(value => value !== id));
+  };
+
+  return (
+    <div role="group" aria-label={label}>
+      <div className="material-grid">
+        {options.map(id => {
+          const chosen = selected.includes(id);
+          const option = info[id];
+          return (
+            <button
+              type="button" key={id} aria-pressed={chosen}
+              aria-disabled={chosen && !next}
+              aria-describedby={id === primary ? statusId : undefined}
+              onClick={() => toggle(id)}
+            >
+              <span className="name">{option.name}</span>
+              <span>{option.description}</span>
+              {option.bricksPerSqm && <span>{option.bricksPerSqm} per m²</span>}
+              {chosen && <strong><Check size={16} weight="bold" aria-hidden />
+                {id === primary ? 'Primary' : 'Alternative'}
+              </strong>}
+            </button>
+          );
+        })}
+      </div>
+      <div role="status" id={statusId}>
+        <strong>Primary for costing</strong> · {info[primary].name}
+        {next && <p>If you remove {info[primary].name}, {info[next].name} becomes primary.</p>}
+      </div>
+      {next && (
+        <label>
+          Change primary {label.toLowerCase()}
+          <select value={primary} onChange={event => {
+            const choice = selected.find(id => id === event.target.value);
+            if (choice) onChange([choice, ...selected.filter(id => id !== choice)]);
+          }}>
+            {options.filter(id => selected.includes(id)).map(id => <option key={id} value={id}>{info[id].name}</option>)}
+          </select>
+        </label>
+      )}
+      <style jsx>{`
+        .material-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+          gap: var(--spacing-sm);
+        }
+        button, select {
+          min-height: 44px;
+          padding: 12px;
+          border: 1px solid var(--color-border-light);
+          border-radius: var(--radius-md);
+          color: var(--color-text);
+          background: var(--pw-fill-white);
+          cursor: pointer;
+        }
+        button {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          text-align: left;
+          font-size: 0.75rem;
+          font-variant-numeric: tabular-nums;
+          color: var(--color-text-secondary);
+        }
+        .name, label, [role="status"] { font-size: 0.875rem; color: var(--color-text); }
+        .name, label { font-weight: 600; }
+        button[aria-pressed="true"] {
+          border-color: var(--color-estimate-action);
+          background: var(--pw-fill-blue-50);
+        }
+        button[aria-disabled="true"] { cursor: default; }
+        button strong {
+          display: flex;
+          gap: 4px;
+          align-items: center;
+          margin-top: auto;
+          color: var(--pw-ink-1d4ed8);
+        }
+        [role="status"], label { display: block; margin-top: 12px; }
+        p { margin: 4px 0 0; color: var(--color-text-secondary); }
+        select { display: block; width: 100%; font-size: 16px; margin-top: 4px; }
+        button:focus-visible, select:focus-visible {
+          outline: 3px solid var(--color-focus-ring);
+          outline-offset: 2px;
+        }
+        @media (hover: hover) and (pointer: fine) {
+          button:hover, select:hover { border-color: var(--color-estimate-action); }
+        }
+      `}</style>
+    </div>
+  );
 }
 
 export default function ConfigurationStep({
@@ -53,7 +159,9 @@ export default function ConfigurationStep({
   const scopes: ProjectScope[] = ['full_house', 'substructure', 'superstructure', 'roofing', 'finishing', 'services', 'exterior'];
   const brickTypes: BrickType[] = ['common', 'farm', 'blocks_6inch', 'blocks_8inch', 'face_brick'];
   const cementTypes: CementType[] = ['cement_325', 'cement_425'];
-  const selectedScopes = Array.isArray(config.scope) ? config.scope : [config.scope];
+  const { scopes: selectedScopes, brickTypes: bricks, cementTypes: cements } = normalizeConfigToArrays(config);
+  // Older plans can still contain the retired semi-common option.
+  if (bricks.includes('semi_common')) brickTypes.push('semi_common');
   const isFullHouseSelected = selectedScopes.includes('full_house');
   const needsExterior = needsExteriorChoice(config);
 
@@ -64,44 +172,6 @@ export default function ConfigurationStep({
       onUpdate({ scope: [...selectedScopes, scope] });
     } else if (selectedScopes.length > 1) {
       onUpdate({ scope: selectedScopes.filter((stage) => stage !== scope) });
-    }
-  };
-
-  // Helper to check if a brick type is selected
-  const isBrickSelected = (brick: BrickType): boolean => {
-    if (Array.isArray(config.brickType)) {
-      return config.brickType.includes(brick);
-    }
-    return config.brickType === brick;
-  };
-
-  // Handle brick type toggle (multi-select)
-  const handleBrickToggle = (brick: BrickType) => {
-    const currentBricks = Array.isArray(config.brickType) ? config.brickType : [config.brickType];
-    if (currentBricks.includes(brick)) {
-      const newBricks = currentBricks.filter(b => b !== brick);
-      onUpdate({ brickType: newBricks.length > 0 ? newBricks : [brick] });
-    } else {
-      onUpdate({ brickType: [...currentBricks, brick] });
-    }
-  };
-
-  // Helper to check if a cement type is selected
-  const isCementSelected = (cement: CementType): boolean => {
-    if (Array.isArray(config.cementType)) {
-      return config.cementType.includes(cement);
-    }
-    return config.cementType === cement;
-  };
-
-  // Handle cement type toggle (multi-select)
-  const handleCementToggle = (cement: CementType) => {
-    const currentCements = Array.isArray(config.cementType) ? config.cementType : [config.cementType];
-    if (currentCements.includes(cement)) {
-      const newCements = currentCements.filter(c => c !== cement);
-      onUpdate({ cementType: newCements.length > 0 ? newCements : [cement] });
-    } else {
-      onUpdate({ cementType: [...currentCements, cement] });
     }
   };
 
@@ -190,69 +260,29 @@ export default function ConfigurationStep({
           </Card>
         </div>
 
-        {/* Brick Type Selection */}
         <Card>
           <div className="section-header">
-            <Wall size={22} weight="light" />
+            <span className="icon-tile shrink-0 rounded-lg p-2"><Wall size={22} weight="duotone" aria-hidden /></span>
             <div>
               <h3>Wall Material</h3>
-              <p>Select the brick or block type for walls</p>
+              <p>Choose a primary wall material. Adding alternatives leaves quantities and costs unchanged.</p>
+              {bricks[0] === 'face_brick' && <p>Face brick covers the outside. Foundations, backing and inside walls use common brick.</p>}
             </div>
           </div>
-
-          <div className="option-grid brick-grid">
-            {brickTypes.map((brick) => {
-              const isSelected = isBrickSelected(brick);
-              return (
-                <button
-                  key={brick}
-                  className={`option-card ${isSelected ? 'selected' : ''}`}
-                  onClick={() => handleBrickToggle(brick)}
-                >
-                  <div className="option-check">
-                    {isSelected && <Check size={16} weight="bold" />}
-                  </div>
-                  <span className="option-name">{BRICK_INFO[brick].name}</span>
-                  <span className="option-desc">{BRICK_INFO[brick].description}</span>
-                  <span className="option-meta">{BRICK_INFO[brick].bricksPerSqm} per m²</span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="multi-select-hint">Select multiple wall materials if using different types for different areas</p>
+          <MaterialChoices label="Wall material" options={brickTypes} selected={bricks} info={BRICK_INFO}
+            onChange={brickType => onUpdate({ brickType })} />
         </Card>
 
-        {/* Cement Type Selection */}
         <Card>
           <div className="section-header">
-            <Package size={22} weight="light" />
+            <span className="icon-tile shrink-0 rounded-lg p-2"><Package size={22} weight="duotone" aria-hidden /></span>
             <div>
               <h3>Cement Type</h3>
-              <p>Select cement grade for mortar and concrete</p>
+              <p>The primary grade sets the price for mortar and concrete. You can keep the other as an alternative.</p>
             </div>
           </div>
-
-          <div className="option-grid cement-grid">
-            {cementTypes.map((cement) => {
-              const isSelected = isCementSelected(cement);
-              return (
-                <button
-                  key={cement}
-                  className={`option-card horizontal ${isSelected ? 'selected' : ''}`}
-                  onClick={() => handleCementToggle(cement)}
-                >
-                  <div className="option-check">
-                    {isSelected && <Check size={16} weight="bold" />}
-                  </div>
-                  <div className="option-content">
-                    <span className="option-name">{CEMENT_INFO[cement].name}</span>
-                    <span className="option-desc">{CEMENT_INFO[cement].description}</span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-          <p className="multi-select-hint">Select both cement types if using different grades for different purposes</p>
+          <MaterialChoices label="Cement grade" options={cementTypes} selected={cements} info={CEMENT_INFO}
+            onChange={cementType => onUpdate({ cementType })} />
         </Card>
 
         {(isFullHouseSelected || selectedScopes.includes('roofing')) && <Card>
@@ -449,10 +479,6 @@ export default function ConfigurationStep({
           grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
         }
 
-        .brick-grid {
-          grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-        }
-
         .cement-grid {
           grid-template-columns: repeat(2, 1fr);
         }
@@ -470,17 +496,6 @@ export default function ConfigurationStep({
           cursor: pointer;
           transition: all 0.2s ease;
           text-align: left;
-        }
-
-        .option-card.horizontal {
-          flex-direction: row;
-          align-items: center;
-        }
-
-        .option-card.horizontal .option-content {
-          display: flex;
-          flex-direction: column;
-          gap: 2px;
         }
 
         @media (hover: hover) and (pointer: fine) {
@@ -522,14 +537,6 @@ export default function ConfigurationStep({
           font-size: 0.75rem;
           color: var(--color-text-muted);
           line-height: 1.4;
-        }
-
-        .option-meta {
-          font-size: 0.75rem;
-          text-transform: uppercase;
-          letter-spacing: 0.05em;
-          color: var(--color-accent);
-          margin-top: auto;
         }
 
         .option-hint {

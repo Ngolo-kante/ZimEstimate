@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import {
   VisionTakeoffState,
   INITIAL_STATE,
+  materialChoices,
   WizardStep,
   VisionConfig,
   DetectedRoom,
@@ -673,7 +674,13 @@ export function useVisionTakeoff() {
     setState((prev) => ({
       ...prev,
       projectInfo: restored.projectInfo,
-      config: restored.config,
+      // A restored common brick is a choice, even on a rural plan. Only the
+      // untouched scalar default should receive the farm-brick suggestion.
+      config: {
+        ...restored.config,
+        brickType: materialChoices(restored.config.brickType, 'common'),
+        cementType: materialChoices(restored.config.cementType, 'cement_325'),
+      },
       verifiedTotalAreaM2: restored.config.statedFloorAreaM2 ?? null,
       editedRooms: restored.editedRooms,
       generatedBOQ: restored.generatedBOQ,

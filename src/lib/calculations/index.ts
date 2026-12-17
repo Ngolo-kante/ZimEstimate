@@ -6,6 +6,7 @@ import {
   DetectedRoom,
   DetectedWall,
   VisionConfig,
+  normalizeConfigToArrays,
   GeneratedBOQItem,
   BRICK_INFO,
   CEMENT_INFO,
@@ -27,25 +28,6 @@ import {
 // Helper to get first value from array or single value
 function getFirstValue<T>(value: T | T[]): T {
   return Array.isArray(value) ? value[0] : value;
-}
-
-// Normalize config to single values for calculations
-function normalizeConfig(config: VisionConfig): {
-  scope: ProjectScope;
-  brickType: BrickType;
-  cementType: CementType;
-  includeLabor: boolean;
-  wallHeight: number;
-  foundationDepth: number;
-} {
-  return {
-    scope: getFirstValue(config.scope),
-    brickType: getFirstValue(config.brickType),
-    cementType: getFirstValue(config.cementType),
-    includeLabor: config.includeLabor,
-    wallHeight: config.wallHeight,
-    foundationDepth: config.foundationDepth,
-  };
 }
 
 // Helper to lookup brick info by material ID
@@ -752,32 +734,13 @@ export function calculateMortar(
 }
 
 // ============================================
-// SUBSTRUCTURE CALCULATIONS
-// ============================================
-
-function calculateSubstructure(
-  totalArea: number,
-  perimeterLength: number,
-  internalWallLength: number,
-  config: VisionConfig,
-  locationType: LocationType = DEFAULT_LOCATION_TYPE
-): GeneratedBOQItem[] {
-  const cfg = normalizeConfig(config);
-  return substructureItems({
-    floorArea: totalArea,
-    perimeter: perimeterLength,
-    internalWallLength,
-    brickType: cfg.brickType,
-    cementType: cfg.cementType,
-    locationType,
-  });
-}
-
-// ============================================
 // SUPERSTRUCTURE CALCULATIONS
 // ============================================
 
-type WallConfig = Pick<VisionConfig, 'brickType' | 'cementType' | 'wallHeight' | 'fullBrickInternalWalls'>;
+type WallConfig = Pick<VisionConfig, 'wallHeight' | 'fullBrickInternalWalls'> & {
+  brickType: BrickType;
+  cementType: CementType;
+};
 
 function calculateSuperstructure(
   externalWallLength: number,
@@ -787,14 +750,13 @@ function calculateSuperstructure(
   locationType: LocationType = DEFAULT_LOCATION_TYPE
 ): GeneratedBOQItem[] {
   const items: GeneratedBOQItem[] = [];
-  const cfg = { brickType: getFirstValue(config.brickType), cementType: getFirstValue(config.cementType), wallHeight: config.wallHeight };
   const masonryWasteMultiplier = getMasonryWasteMultiplier(locationType);
 
   // Walls stand on the slab, full height; the foundation walls are below it.
   const units = wallUnitsFor(
-    BRICK_INFO[cfg.brickType],
-    externalWallLength * cfg.wallHeight - openings.external,
-    internalWallLength * cfg.wallHeight - openings.internal,
+    BRICK_INFO[config.brickType],
+    externalWallLength * config.wallHeight - openings.external,
+    internalWallLength * config.wallHeight - openings.internal,
     masonryWasteMultiplier,
     config.fullBrickInternalWalls,
   );
@@ -804,11 +766,11 @@ function calculateSuperstructure(
 
   const totalSuperBricks = units.reduce((sum, unit) => sum + unit.count, 0);
 
-  const { cement, sand } = calculateMortar(totalSuperBricks, cfg.cementType, locationType);
-  items.push(createBOQItem(cfg.cementType === 'cement_425' ? 'cement-425' : 'cement-325', `${CEMENT_INFO[cfg.cementType].name} (Wall Mortar)`, 'superstructure', cement, 'per 50kg bag', 'Mortar for laying the wall bricks'));
+  const { cement, sand } = calculateMortar(totalSuperBricks, config.cementType, locationType);
+  items.push(createBOQItem(CEMENT_INFO[config.cementType].materialId, `${CEMENT_INFO[config.cementType].name} (Wall Mortar)`, 'superstructure', cement, 'per 50kg bag', 'Mortar for laying the wall bricks'));
   items.push(createBOQItem('sand-bricks', 'Bricklaying Sand (Wall Mortar)', 'superstructure', sand, 'per cube', 'Mortar for laying the wall bricks'));
 
-  items.push(...ringBeamItems(externalWallLength + internalWallLength, cfg.wallHeight, cfg.cementType, locationType));
+  items.push(...ringBeamItems(externalWallLength + internalWallLength, config.wallHeight, config.cementType, locationType));
 
   return items;
 }
@@ -1313,7 +1275,7 @@ function upperFloorStructureItems(input: {
   locationType: LocationType;
 }): GeneratedBOQItem[] {
   const { area, perimeter, internalWallLength, openings, config, locationType } = input;
-  const slab = upperFloorSlabItems(area, getFirstValue(config.cementType), locationType);
+  const slab = upperFloorSlabItems(area, config.cementType, locationType);
   const upperItems = [
     ...calculateSuperstructure(perimeter, internalWallLength, config, wallOpenings(openings), locationType),
     ...lintelItems(openings, config.fullBrickInternalWalls),
@@ -1361,20 +1323,22 @@ export function generateBOQ(
   const upperDoors = Math.ceil(groundDoors * upperRatio);
 
   const { includeLabor } = config;
-  const scopes: ProjectScope[] = Array.isArray(config.scope) ? config.scope : [config.scope];
+  // Resolve primary materials once for every stage. Keep alternatives in the draft only.
+  const { scopes, brickTypes: [brickType], cementTypes: [cementType] } = normalizeConfigToArrays(config);
+  const wallConfig: WallConfig = { brickType, cementType, wallHeight: config.wallHeight, fullBrickInternalWalls: config.fullBrickInternalWalls };
   const hasScope = (s: ProjectScope) => scopes.includes(s) || scopes.includes('full_house');
   // Waste allowances and delivered prices follow the project's location.
   const locationType = normalizeLocationType(config.locationType);
 
   if (hasScope('substructure')) {
-    const foundation = calculateSubstructure(totalArea, perimeterLength, internalWallLength, config, locationType);
+    const foundation = substructureItems({ floorArea: totalArea, perimeter: perimeterLength, internalWallLength, brickType, cementType, locationType });
     if (doubleStorey) noteDoubleStoreyFoundation(foundation);
     allItems.push(...foundation);
   }
 
   if (hasScope('superstructure')) {
     const ground = planOpenings(windows, detectedDoors, rooms.length);
-    allItems.push(...calculateSuperstructure(perimeterLength, internalWallLength, config, wallOpenings(ground), locationType));
+    allItems.push(...calculateSuperstructure(perimeterLength, internalWallLength, wallConfig, wallOpenings(ground), locationType));
     allItems.push(...lintelItems(ground, config.fullBrickInternalWalls));
     if (doubleStorey) {
       allItems.push(...upperFloorStructureItems({
@@ -1382,7 +1346,7 @@ export function generateBOQ(
         perimeter: perimeterLength * upperWallScale,
         internalWallLength: internalWallLength * upperWallScale,
         openings: planOpenings(upperWindows, upperDoors, upperRoomCount),
-        config,
+        config: wallConfig,
         locationType,
       }));
     }
@@ -1404,7 +1368,7 @@ export function generateBOQ(
       internalWallLength: internalWallLength * (1 + upperWallScale),
       openings: planOpenings(allWindows, allDoors, rooms.length + upperRoomCount),
       detectedDoors: allDoors,
-      cementType: getFirstValue(config.cementType),
+      cementType,
       finishLevel: DEFAULT_FINISH_LEVEL,
       // Still the front and back door: an upper floor's doors are inside doors.
       ...(doubleStorey ? { ceilingFloorAreaM2: upperArea } : {}),
@@ -1419,7 +1383,7 @@ export function generateBOQ(
     allItems.push(...calculateExteriorWorks({
       floorArea: totalArea,
       perimeter: perimeterLength,
-      cementType: getFirstValue(config.cementType),
+      cementType,
     }));
   }
 

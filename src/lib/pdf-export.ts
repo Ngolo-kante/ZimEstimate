@@ -1,6 +1,7 @@
 import { priceQuickEstimate } from '@/lib/quick-projects/engine/boqEngine';
 import type { BOQItem as QuickLine, LaborConfig } from '@/lib/quick-projects/engine/types';
 import { isLaborCategory } from '@/lib/calculations/laborSubstages';
+import { planMaterialSummary, type VisionConfig } from '@/lib/vision/types';
 import { groupBoqByStage } from '@/lib/boqPresentation';
 import { formatQuantity, formatUsd } from '@/lib/format';
 import { formatScopeLabel } from '@/lib/projects/projectList';
@@ -555,8 +556,9 @@ interface VisionBOQData {
     totals: { usd: number; zwg: number };
     config: {
         scope: string | string[];
-        brickType: string | string[];
-        cementType: string | string[];
+        brickType: VisionConfig['brickType'] | '';
+        cementType: VisionConfig['cementType'] | '';
+        includeExtras?: VisionConfig['includeExtras'];
         includeLabor: boolean;
     };
 }
@@ -649,7 +651,8 @@ function buildBOQDocument(data: VisionBOQData, currency: 'USD' | 'ZWG'): jsPDF {
 
     doc.setFontSize(10);
     doc.setFont('helvetica', 'normal');
-    doc.text(`${data.source ?? 'AI Vision Takeoff'} - Bill of Quantities`, margin, 33);
+    const source = data.source ?? 'AI Vision Takeoff';
+    doc.text(`${source} - Bill of Quantities`, margin, 33);
 
     doc.setFontSize(9);
     doc.text(`Generated: ${new Date().toLocaleDateString()}`, pageWidth - margin, 25, { align: 'right' });
@@ -690,8 +693,17 @@ function buildBOQDocument(data: VisionBOQData, currency: 'USD' | 'ZWG'): jsPDF {
     doc.text(scopeLines, margin, yPos);
     yPos += 5 * scopeLines.length;
 
-    doc.text(`Wall Material: ${formatConfigValue(data.config.brickType)}`, margin, yPos);
-    yPos += 5;
+    const { brickType, cementType } = data.config;
+    if (source === 'AI Vision Takeoff' && brickType && cementType) {
+        for (const { label, value } of planMaterialSummary({ ...data.config, brickType, cementType })) {
+            const lines = doc.splitTextToSize(`${label}: ${value}`, pageWidth - margin * 2);
+            doc.text(lines, margin, yPos);
+            yPos += 5 * lines.length;
+        }
+    } else {
+        doc.text(`Wall Material: ${formatConfigValue(brickType)}`, margin, yPos);
+        yPos += 5;
+    }
 
     doc.text(`Labour: ${data.config.includeLabor ? 'Included' : 'Materials Only'}`, margin, yPos);
     yPos += 15;

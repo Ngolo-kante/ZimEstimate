@@ -29,7 +29,7 @@ import {
   CaretRight,
   CircleNotch,
 } from '@phosphor-icons/react';
-import { GeneratedBOQItem, ProjectInfo, VisionConfig, DetectedRoom, normalizeConfigToArrays } from '@/lib/vision/types';
+import { GeneratedBOQItem, ProjectInfo, VisionConfig, DetectedRoom, normalizeConfigToArrays, planMaterialSummary } from '@/lib/vision/types';
 import ReviewWorkspace from '@/components/boq/ReviewWorkspace';
 import type { BoqReview } from '@/store/boqWizardStore';
 import { loadPdfExport, PDF_LOAD_ERROR } from '@/lib/loadPdfExport';
@@ -150,6 +150,7 @@ export default function BOQResultsStep({
     ...(areas.upper > 0 ? [`Upper floor ${formatQuantity(areas.upper, 'm²')}`] : []),
   ].join(' · ');
   const totalUsd = formatPrice(totals.usd);
+  const materialSummary = planMaterialSummary(config);
   const { geotechDocument } = review;
   const editor = useRef<HTMLDivElement>(null);
   const [editingState, setEditingState] = useState<EditingState>({ itemId: null, field: null, value: '' });
@@ -513,6 +514,13 @@ export default function BOQResultsStep({
             <span className="total-value">{totalUsd}</span>
           </div>
         </div>
+        {materialSummary.length > 0 && (
+          <dl className="material-summary">
+            {materialSummary.map(({ label, value }) => (
+              <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+            ))}
+          </dl>
+        )}
         {includesBoundaryWall && (
           <p className="estimate-assumption">The boundary wall assumes a 600 m² stand because the uploaded plan does not provide plot dimensions. Review or remove those lines if they do not apply.</p>
         )}
@@ -819,6 +827,18 @@ export default function BOQResultsStep({
           gap: var(--spacing-xl);
           align-items: center;
         }
+
+        .material-summary {
+          margin: var(--spacing-md) 0 0;
+          padding-top: var(--spacing-md);
+          border-top: 1px solid var(--color-border-light);
+          font-size: 0.875rem;
+          display: grid;
+          gap: var(--spacing-sm);
+        }
+        .material-summary div { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+        .material-summary dt { color: var(--color-text-secondary); }
+        .material-summary dd { margin: 0; font-weight: 600; color: var(--color-text); }
 
         .estimate-assumption {
           margin: var(--spacing-md) 0 0;

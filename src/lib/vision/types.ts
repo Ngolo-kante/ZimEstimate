@@ -113,8 +113,10 @@ export interface VisionConfig {
   /** Upper floor footprint; defaults to the ground floor's gross area. */
   upperFloorAreaM2?: number;
   scope: ProjectScope | ProjectScope[]; // Can be single or multi-select
-  brickType: BrickType | BrickType[]; // Can be single or multi-select
-  cementType: CementType | CementType[]; // Can be single or multi-select
+  /** The first choice sets the wall specification. Later entries are alternatives. */
+  brickType: BrickType | BrickType[];
+  /** The first grade sets mortar and concrete costing. Later entries are alternatives. */
+  cementType: CementType | CementType[];
   includeLabor: boolean;
   wallHeight: number; // default 2.7m
   foundationDepth: number; // default 0.6m
@@ -156,7 +158,12 @@ export const DEFAULT_CONFIG: VisionConfig = {
   includeExtras: [],
 };
 
-// Helper to normalize config values to arrays
+// Keep draft order. A scalar is the sole primary, including in older drafts.
+export function materialChoices<T extends string>(value: T | T[], fallback: T): T[] {
+  if (!Array.isArray(value)) return [value];
+  return value.length ? value : [fallback];
+}
+
 export function normalizeConfigToArrays(config: VisionConfig): {
   scopes: ProjectScope[];
   brickTypes: BrickType[];
@@ -164,8 +171,8 @@ export function normalizeConfigToArrays(config: VisionConfig): {
 } {
   return {
     scopes: Array.isArray(config.scope) ? config.scope : [config.scope],
-    brickTypes: Array.isArray(config.brickType) ? config.brickType : [config.brickType],
-    cementTypes: Array.isArray(config.cementType) ? config.cementType : [config.cementType],
+    brickTypes: materialChoices(config.brickType, 'common'),
+    cementTypes: materialChoices(config.cementType, 'cement_325'),
   };
 }
 
@@ -331,6 +338,42 @@ export const CEMENT_INFO: Record<CementType, {
     description: 'High strength (standard mortar profile)',
   },
 };
+
+/** Shared by the plan review and PDF. Some work has a fixed specification
+ * even when the user chooses a different primary for walls or concrete. */
+export function planMaterialSummary(config: Pick<VisionConfig, 'brickType' | 'cementType' | 'includeExtras'> & {
+  scope: string | string[];
+}) {
+  const [brick, ...otherBricks] = materialChoices(config.brickType, 'common');
+  const [cement, ...otherCements] = materialChoices(config.cementType, 'cement_325');
+  const scopes = Array.isArray(config.scope) ? config.scope : [config.scope];
+  const includes = (stage: ProjectScope) => scopes.includes('full_house') || scopes.includes(stage);
+  const foundations = includes('substructure');
+  const walls = includes('superstructure');
+  const paving = includes('exterior') && (config.includeExtras?.includes('paving') ?? true);
+  const usesCementGrade = foundations || walls || paving;
+  const rows: { label: string; value: string }[] = [];
+  if (walls || (foundations && brick !== 'face_brick')) {
+    rows.push({ label: 'Wall material priced', value: BRICK_INFO[brick].name });
+  }
+  if (brick === 'face_brick' && (walls || foundations)) {
+    const uses = [foundations && 'Foundations', walls && 'Backing and inside walls'].filter(Boolean);
+    rows.push({ label: uses.join(' / '), value: BRICK_INFO.common.name });
+  }
+  if (otherBricks.length && (walls || foundations)) {
+    rows.push({ label: 'Wall alternatives (not priced separately)', value: otherBricks.map(id => BRICK_INFO[id].name).join(', ') });
+  }
+  if (usesCementGrade) {
+    rows.push({ label: 'Cement priced for mortar and concrete', value: CEMENT_INFO[cement].name });
+  }
+  if (includes('finishing')) {
+    rows.push({ label: 'Plaster and floor screed', value: CEMENT_INFO.cement_325.name });
+  }
+  if (otherCements.length && usesCementGrade) {
+    rows.push({ label: 'Cement alternative (not priced separately)', value: otherCements.map(id => CEMENT_INFO[id].name).join(', ') });
+  }
+  return rows;
+}
 
 export const SCOPE_INFO: Record<ProjectScope, {
   name: string;
