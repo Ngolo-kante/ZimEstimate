@@ -26,13 +26,16 @@ import BrickLoader from '@/components/ui/BrickLoader';
 import WorkflowProgress from '@/components/boq/WorkflowProgress';
 import { readEstimateHandoff } from '@/lib/estimateHandoff';
 import { hasSupabaseConfig, supabase } from '@/lib/supabase';
-import { createProject, saveProjectWithItems } from '@/lib/services/projects';
+import {
+  clearScanSave, pruneScanSaves, resumeScanSave, scanAuthUrl, writeScanSave,
+  type ScanAttempt, type ScanReview,
+} from '@/lib/vision/pendingScanSave';
 import PdfViewer from '@/components/ui/PdfViewer';
 import { prepareImageForUpload } from '@/lib/compressImage';
 import type { ScannedBoq } from '@/lib/vision/boq-scan';
 import {
-  currencyDescription, formatSubtotal, priceSummary, rateDescription, projectItems, restoreScanRates, reviewItems,
-  scanCurrency, usdRate, type ReviewItem, type ScanCurrency,
+  currencyDescription, formatSubtotal, priceSummary, rateDescription, reviewItems,
+  scanCurrency, usdRate, type ReviewItem,
 } from '@/lib/quotes/scanCurrency';
 import { captureProductEvent } from '@/lib/productAnalytics';
 import {
@@ -44,21 +47,16 @@ type Stage = 'upload' | 'scanning' | 'review';
 /** Below this a line is called out for checking against the paper. */
 const REVIEW_THRESHOLD = 70;
 
-/**
- * Where an unsigned-in Save stashes its work across the trip to /auth/login.
- *
- * Scanning is a paid Gemini call, so a save that lost the result and made the
- * user re-photograph the document to try again would be a real cost as well
- * as a bad experience — this is what lets Save resume itself on return
- * instead, the same pattern already used by the manual builder and quick
- * projects.
- */
-const PENDING_SCAN_SAVE_KEY = 'zimestimate_boq_scan_pending_save';
-
 function BoqScannerContent() {
   const router = useRouter();
   const { success, error: showError } = useToast();
-  const { isAuthenticated } = useAuth();
+  const { user, isLoading } = useAuth();
+  const ownerId = user?.id;
+  const currentOwner = useRef(ownerId);
+  useEffect(() => {
+    currentOwner.current = ownerId;
+    return () => { currentOwner.current = undefined; };
+  }, [ownerId]);
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
 
@@ -73,10 +71,16 @@ function BoqScannerContent() {
   useEffect(() => {
     if (handoffRead.current) return;
     handoffRead.current = true;
+    pruneScanSaves();
+    if (new URLSearchParams(window.location.search).has('resume')) return;
     const details = readEstimateHandoff('photo');
     if (details) { setProjectName(details.name); setProjectLocation(details.location); }
   }, []);
   const [isSaving, setIsSaving] = useState(false);
+  const saving = useRef(false);
+  const [attempt, setAttempt] = useState<ScanAttempt | null>(null);
+  const [saveWarning, setSaveWarning] = useState('');
+  const accountChanged = attempt && attempt.ownerId !== ownerId;
 
   const { subtotal, unpriced } = priceSummary(items, currency);
   const needsReview = useMemo(
@@ -156,97 +160,87 @@ function BoqScannerContent() {
     );
   };
 
-  // The actual save, factored out so both the button and the post-sign-in
-  // resume below can call it with an explicit payload rather than reading
-  // component state that may not have caught up yet after a restore.
-  const runSave = useCallback(async (name: string, saveItems: ReviewItem[], location: string, rates: ScanCurrency) => {
-    if (saveItems.length === 0) return;
+  const runSave = useCallback(async (review: ScanReview, target: ScanAttempt) => {
+    if (saving.current) return;
+    saving.current = true;
     setIsSaving(true);
+    setSaveWarning('');
+    setAttempt(target);
+    let recoveryLost = false;
     try {
-      const { project, error: createError } = await createProject({
-        name: name.trim() || 'Scanned BOQ',
-        location,
-        scope: 'entire_house',
-        labor_preference: 'materials_only',
-        selected_stages: null,
-        soil_type: null,
-        site_slope: null,
-        geotech_report_uploaded: false,
-        geotech_report_uploaded_at: null,
-        geotech_report_document_id: null,
-        geotech_analysis_mode: 'manual',
+      const projectId = await writeScanSave(review, target, () => currentOwner.current, next => {
+        recoveryLost = !!target.returnId && !next.returnId;
+        setAttempt(next);
       });
-      if (createError || !project) throw createError || new Error('Could not create the project.');
-
-      const { error: saveError } = await saveProjectWithItems(
-        project.id,
-        { status: 'draft' },
-        projectItems(saveItems, rates),
-      );
-      if (saveError) throw saveError;
-
-      success('Scanned BOQ saved.');
-      router.push(`/projects?saved=${project.id}&refresh=1`);
+      if (currentOwner.current === target.ownerId) {
+        success('Scanned BOQ saved.');
+        router.replace(`/projects?saved=${encodeURIComponent(projectId)}&refresh=1`);
+        return;
+      }
     } catch (err) {
-      showError(err instanceof Error ? err.message : 'Could not save this BOQ.');
-      setIsSaving(false);
+      const message = err instanceof Error ? err.message : 'Could not save this BOQ. Please retry.';
+      setSaveWarning(recoveryLost ? message + ' Keep this page open to retry. Your browser could not store the project ID.' : message);
     }
-  }, [router, success, showError]);
+    saving.current = false;
+    setIsSaving(false);
+  }, [router, success]);
 
   const handleSave = () => {
-    if (items.length === 0) return;
-
-    // The only point at which an account is required. Scanning already ran
-    // for free; the scan result is persisted here so signing in resumes the
-    // save instead of sending the user back to re-photograph the document —
-    // that photograph was a real, paid model call, not something to discard.
-    if (!isAuthenticated) {
-      try {
-        localStorage.setItem(PENDING_SCAN_SAVE_KEY, JSON.stringify({ projectName, projectLocation, currency, items }));
-      } catch {
-        // Private browsing, or storage disabled — the redirect still works,
-        // the automatic resume on return just will not.
-      }
-      router.push(`/auth/login?redirect=${encodeURIComponent('/ai/boq-scanner')}`);
+    if (saving.current || isLoading || accountChanged || !items.length) return;
+    const review = { projectName, projectLocation, currency, items };
+    if (ownerId) {
+      void runSave(review, attempt ?? { ownerId, projectId: null });
       return;
     }
 
-    void runSave(projectName, items, projectLocation, currency);
+    try {
+      const url = scanAuthUrl(review);
+      if (!url) {
+        setSaveWarning('Your browser could not store this review. Keep this page open. Allow storage or use another tab to sign in, then save again.');
+        return;
+      }
+      saving.current = true;
+      setIsSaving(true);
+      router.replace(url);
+    } catch (err) {
+      setSaveWarning(err instanceof Error ? err.message : 'Could not prepare your scan for sign-in.');
+    }
   };
 
-  // Completes a save that was interrupted by signing in. Guarded to fire once
-  // — otherwise a re-render after auth resolves would file the estimate as a
-  // project a second time.
-  const resumedSaveRef = useRef(false);
   useEffect(() => {
-    if (resumedSaveRef.current || !isAuthenticated) return;
-
-    let stored: string | null = null;
-    try {
-      stored = localStorage.getItem(PENDING_SCAN_SAVE_KEY);
-    } catch {
-      return;
-    }
-    if (!stored) return;
-
-    resumedSaveRef.current = true;
-    localStorage.removeItem(PENDING_SCAN_SAVE_KEY);
-
-    try {
-      const draft = JSON.parse(stored);
-      const restored = restoreScanRates(draft);
-      setProjectName(draft.projectName);
-      setProjectLocation(draft.projectLocation || '');
-      setCurrency(restored.currency);
-      setItems(restored.items);
+    if (isLoading || !ownerId || stage !== 'upload' || file) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    resumeScanSave(window.location.search, ownerId, signal).then(resumed => {
+      if (signal.aborted || !resumed) return;
+      const { review, attempt, autoSave } = resumed;
+      setProjectName(review.projectName);
+      setProjectLocation(review.projectLocation);
+      setCurrency(review.currency);
+      setItems(review.items);
+      setAttempt(attempt);
       setStage('review');
-      if (restored.resume) {
-        void runSave(draft.projectName, restored.items, draft.projectLocation || '', restored.currency);
-      }
-    } catch {
-      showError('Could not restore your scanned estimate. Please scan the document again.');
+      if (autoSave) void runSave(review, attempt);
+      else setSaveWarning('Review your figures and check Projects before retrying this save.');
+    }).catch(() => {
+      if (!signal.aborted) showError('Allow browser storage and reload this link to recover your scan.');
+    });
+    return () => controller.abort();
+  }, [file, isLoading, ownerId, runSave, showError, stage]);
+
+  const startOver = () => {
+    if (attempt?.returnId) clearScanSave(attempt.returnId);
+    if (new URLSearchParams(window.location.search).has('resume')) {
+      window.history.replaceState(null, '', '/ai/boq-scanner');
     }
-  }, [isAuthenticated, runSave, showError]);
+    setAttempt(null);
+    setSaveWarning('');
+    setStage('upload');
+    setItems([]);
+    setCurrency(scanCurrency({}));
+    setProjectName('');
+    setProjectLocation('');
+  };
 
   return (
     <div className="wrap">
@@ -321,13 +315,19 @@ function BoqScannerContent() {
         </section>
       )}
 
-      {stage === 'review' && (
+      {stage === 'review' && accountChanged && (
+        <p className="notice" role="alert">
+          Sign back in with the account that started this save to continue. <a href="/ai/boq-scanner">Start a new scan</a>
+        </p>
+      )}
+      {stage === 'review' && !accountChanged && (
         <>
-          <label className="name-field location-field"><span>Project location</span><input value={projectLocation} onChange={e => setProjectLocation(e.target.value)} placeholder="e.g. Harare" /></label>
+          <label className="name-field location-field"><span>Project location</span><input disabled={isSaving} value={projectLocation} onChange={e => setProjectLocation(e.target.value)} placeholder="e.g. Harare" /></label>
           <div className="summary">
             <label className="name-field">
               <span>Project name</span>
               <input
+                disabled={isSaving}
                 value={projectName}
                 onChange={(e) => setProjectName(e.target.value)}
                 placeholder="Scanned BOQ"
@@ -419,19 +419,24 @@ function BoqScannerContent() {
             </div>
           </div>
 
+          {saveWarning && (
+            <p className="notice" role="alert">
+              {saveWarning} {attempt && <Link href="/projects" target="_blank" rel="noopener">Check Projects</Link>}
+            </p>
+          )}
           <div className="save-row">
-            <button type="button" disabled={isSaving} onClick={() => { setStage('upload'); setItems([]); }}>
+            <button type="button" disabled={isSaving} onClick={startOver}>
               Start over
             </button>
             <button
               type="button"
               className="primary"
               onClick={handleSave}
-              disabled={isSaving || items.length === 0}
+              disabled={isLoading || isSaving || items.length === 0}
             >
               {isSaving
                 ? <><CircleNotch size={16} weight="bold" className="spin" /> Saving…</>
-                : <><FloppyDisk size={16} weight="bold" /> Save as project</>}
+                : <><FloppyDisk size={16} weight="bold" /> {attempt ? 'Retry save' : 'Save as project'}</>}
             </button>
           </div>
         </>
@@ -441,6 +446,7 @@ function BoqScannerContent() {
         .location-field { margin: 18px 0; }
         .wrap { max-width: 1100px; margin: 0 auto; padding: 32px 24px; }
         .crumb {
+          min-height: 44px;
           display: inline-flex; align-items: center; gap: 6px; margin-bottom: 20px;
           font-size: 0.875rem; font-weight: 500; color: var(--color-text-secondary); text-decoration: none;
         }
@@ -469,7 +475,7 @@ function BoqScannerContent() {
           padding: 10px 16px; border-radius: 8px; cursor: pointer; font-size: 0.875rem; font-weight: 600;
           border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-text);
         }
-        button.primary { background: var(--color-accent); border-color: var(--color-accent); color: #fff; }
+        button.primary { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
         button:disabled { opacity: 0.55; cursor: default; }
         .spin { animation: spin 1s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
@@ -487,6 +493,7 @@ function BoqScannerContent() {
         .stats { display: flex; flex-wrap: wrap; gap: 16px; font-size: 0.9rem; color: var(--color-text-secondary); }
         .stats strong { color: var(--color-text); }
         .stats .warn { display: inline-flex; align-items: center; gap: 5px; color: var(--color-warning); font-weight: 600; }
+        .notice a, .notice :global(a) { display: inline-flex; align-items: center; min-height: 44px; color: #1d4ed8; }
         .notice {
           overflow-wrap: anywhere;
           margin: 0 0 12px; padding: 10px 14px; border-radius: 8px;
@@ -515,7 +522,7 @@ function BoqScannerContent() {
 @media (hover: hover) and (pointer: fine) {
     .row .remove:hover {     color: var(--color-error); }
 }
-        .row-note { grid-column: 1 / -1; margin: 2px 0 0; font-size: 0.75rem; color: var(--color-warning); }
+        .row-note { grid-column: 1 / -1; margin: 2px 0 0; font-size: 0.75rem; color: var(--color-warning); overflow-wrap: anywhere; }
 
         .save-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 20px; flex-wrap: wrap; }
 
@@ -533,9 +540,9 @@ function BoqScannerContent() {
           .save-row button, .upload-actions button { flex: 1; }
         }
 
-                @media (prefers-reduced-motion: reduce) {
-                    @keyframes spin { from { opacity: .5; } to { opacity: 1; } }
-                }
+        @media (prefers-reduced-motion: reduce) {
+          .spin { animation: none; }
+        }
             `}</style>
     </div>
   );
