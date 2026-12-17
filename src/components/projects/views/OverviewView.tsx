@@ -11,7 +11,7 @@ import type { ProjectView } from '@/components/projects/SidebarSpine';
 import { useCurrency } from '@/components/ui/CurrencyToggle';
 import { slopeLabel, soilLabel } from '@/lib/projects/siteLabels';
 import type { ComplianceSummary } from '@/lib/compliance';
-import type { PriceUpdate } from '@/lib/projects/priceUpdates';
+import type { PriceUpdate, PriceUpdateBatch } from '@/lib/projects/priceUpdates';
 import type { PurchaseStats } from '@/lib/projects/workspaceStats';
 import type { BOQCategory, BOQItem, Project, ProjectStageWithTasks, PurchaseRecord } from '@/lib/database.types';
 import {
@@ -45,7 +45,7 @@ export interface OverviewViewProps {
     onShare: () => void;
     onInvite: () => void;
     priceUpdates: PriceUpdate[];
-    priceUpdatePreview: string;
+    priceUpdatePreview: { names: string; retry?: PriceUpdateBatch['retry'] };
     isPriceUpdateLoading: boolean;
     onIgnorePriceUpdates: () => void;
     onApplyPriceUpdates: () => void;
@@ -78,6 +78,9 @@ export default function OverviewView({
     onApplyPriceUpdates,
 }: OverviewViewProps) {
     const { exchangeRate, formatPrice } = useCurrency();
+    const { names, retry } = priceUpdatePreview;
+    const totalOnly = retry && priceUpdates.length === 0;
+    const priceStages = new Map(priceUpdates.length ? items.map(item => [item.id, stageLabels[item.category as BOQCategory]?.short]) : []);
     const pendingItems = pendingItemsOf(materialItems, purchases);
     const money = projectMoney({
         estimateUsd: purchaseStats.estimatedTotal,
@@ -253,43 +256,66 @@ export default function OverviewView({
                 </div>
             </div>
             <div className="space-y-3">
-                {priceUpdates.length > 0 && (
+                {(priceUpdates.length > 0 || totalOnly) && (
                     <Card>
                         <CardHeader>
                             <CardTitle>
                                 <span className="flex items-center gap-2">
-                                    <TrendUp size={18} weight="bold" className="shrink-0 text-[var(--color-gold-ink)]" aria-hidden="true" />
-                                    Price updates available
+                                    <span className="icon-tile shrink-0 p-2 rounded-lg" aria-hidden="true">
+                                        <TrendUp size={18} weight="duotone" />
+                                    </span>
+                                    {retry ? 'Price update incomplete' : 'Price updates available'}
                                 </span>
                             </CardTitle>
                         </CardHeader>
-                        <p className="text-sm text-secondary">
-                            New market prices detected for {priceUpdatePreview}.
-                            Applying updates will change your estimated totals.
-                        </p>
-                        <details className="mt-3 text-sm">
-                            <summary className="cursor-pointer py-3 font-semibold">Compare market rates (USD)</summary>
-                            <ul className="divide-y divide-border-light">
-                                {priceUpdates.map(update => {
-                                    const date = new Date(update.lastUpdated);
-                                    return <li key={update.itemId} className="py-2">
-                                        <strong>{update.materialName}</strong>
-                                        <p className="tabular-nums">
-                                            {update.currentPriceUsd > 0 ? formatUsd(update.currentPriceUsd) : 'Unpriced'}
-                                            {' → '}{formatUsd(update.newPriceUsd)}
-                                        </p>
-                                        <p className="text-secondary">{!update.lastUpdated || Number.isNaN(date.getTime()) ? 'Date unavailable'
-                                            : 'Market rate updated ' + date.toLocaleDateString('en-GB', { dateStyle: 'medium', timeZone: 'Africa/Harare' })}</p>
-                                    </li>;
-                                })}
-                            </ul>
-                        </details>
+                        {retry ? (
+                            <div role="status" className="text-sm text-[var(--color-warning-fg)] break-words">
+                                {totalOnly ? (
+                                    <p>All line prices are saved. We couldn’t confirm the project total.</p>
+                                ) : (
+                                    <p>
+                                        {retry.verify === 'lines' ? 'Prices to verify' : 'Prices still to save'} ({priceUpdates.length}) · {names}.
+                                        {retry.totalPending && ' The project total also needs updating.'}
+                                    </p>
+                                )}
+                                {retry.verify && <p>Retry will check what was saved first.</p>}
+                            </div>
+                        ) : (
+                            <p className="text-sm text-secondary break-words">
+                                New market prices detected for {names}.
+                                Applying updates will change your estimated totals.
+                            </p>
+                        )}
+                        {!totalOnly && (
+                            <details key={retry ? 'retry' : 'compare'} open={Boolean(retry)} className="mt-3 text-sm break-words">
+                                <summary className="cursor-pointer min-h-11 py-3 font-semibold">
+                                    {retry ? 'Remaining changes (USD)' : 'Compare market rates (USD)'}
+                                </summary>
+                                <ul className="divide-y divide-border-light">
+                                    {priceUpdates.map(update => {
+                                        const date = new Date(update.lastUpdated);
+                                        const stage = priceStages.get(update.itemId);
+                                        return <li key={update.itemId} className="py-2">
+                                            <strong>{update.materialName}</strong>{stage && ` · ${stage}`}
+                                            <p className="tabular-nums">
+                                                {update.currentPriceUsd === update.newPriceUsd
+                                                    ? `${formatUsd(update.newPriceUsd)} · ZWG rate pending`
+                                                    : <>{update.currentPriceUsd > 0 ? formatUsd(update.currentPriceUsd) : 'Unpriced'}
+                                                        {' → '}{formatUsd(update.newPriceUsd)}</>}
+                                            </p>
+                                            <p className="text-secondary">{!update.lastUpdated || Number.isNaN(date.getTime()) ? 'Date unavailable'
+                                                : 'Market rate updated ' + date.toLocaleDateString('en-GB', { dateStyle: 'medium', timeZone: 'Africa/Harare' })}</p>
+                                        </li>;
+                                    })}
+                                </ul>
+                            </details>
+                        )}
                         <div className="mt-3 flex flex-wrap gap-2">
-                            <Button size="sm" variant="secondary" onClick={onIgnorePriceUpdates}>
+                            <Button size="sm" className="min-h-11" variant="secondary" onClick={onIgnorePriceUpdates} disabled={isPriceUpdateLoading}>
                                 Ignore
                             </Button>
-                            <Button size="sm" onClick={onApplyPriceUpdates} loading={isPriceUpdateLoading}>
-                                Apply updates
+                            <Button size="sm" className="min-h-11" onClick={onApplyPriceUpdates} loading={isPriceUpdateLoading}>
+                                {totalOnly ? 'Retry total' : retry ? 'Retry remaining updates' : 'Apply updates'}
                             </Button>
                         </div>
                     </Card>

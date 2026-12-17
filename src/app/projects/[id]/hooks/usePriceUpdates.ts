@@ -1,25 +1,22 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useToast } from '@/components/ui/Toast';
 import { useCurrency } from '@/components/ui/CurrencyToggle';
 import {
     getLatestWeeklyPrices,
     getLatestProjectNotification,
     createProjectNotification,
-    updateProject,
-    updateBOQItem,
 } from '@/lib/services/projects';
 import type { Project, BOQItem } from '@/lib/database.types';
 import {
-    applyPriceUpdatesToItems,
-    estimateFromPrices,
+    savePriceUpdates,
     findPriceUpdates,
     latestPriceUpdateAt as newestPriceUpdateAt,
     parseAcknowledgedAt,
     priceUpdateAckKey as ackKeyFor,
     priceUpdatePreview as previewPriceUpdates,
-    type PriceUpdate,
+    type PriceUpdateBatch,
 } from '@/lib/projects/priceUpdates';
 
 /**
@@ -44,130 +41,118 @@ export function usePriceUpdates({
     const { success, error: showError } = useToast();
     const { exchangeRate } = useCurrency();
 
-    const [priceUpdates, setPriceUpdates] = useState<PriceUpdate[]>([]);
-    const [isPriceUpdateLoading, setIsPriceUpdateLoading] = useState(false);
-    const priceNotificationSentRef = useRef(false);
+    const [offer, setOffer] = useState<(PriceUpdateBatch & { projectId: string; saving: boolean }) | null>(null);
+    if (offer && offer.projectId !== projectId) setOffer(null);
+    const batch = project?.id === projectId && offer?.projectId === projectId ? offer : null;
+    const pauseChecks = Boolean(batch?.saving || batch?.retry);
+    const priceUpdateAckKey = ackKeyFor(projectId);
+    // A new identity on every visit also invalidates late results on A → B → A.
+    const session = useRef<{ projectId: string; busy: boolean; notified: boolean; revision: number } | null>(null);
 
-    const priceUpdateAckKey = useMemo(() => ackKeyFor(projectId), [projectId]);
-
-    const priceUpdatePreview = useMemo(() => previewPriceUpdates(priceUpdates), [priceUpdates]);
-
-    const latestPriceUpdateAt = useMemo(() => newestPriceUpdateAt(priceUpdates), [priceUpdates]);
-
-    useEffect(() => {
-        priceNotificationSentRef.current = false;
+    useLayoutEffect(() => {
+        session.current = { projectId, busy: false, notified: false, revision: 0 };
+        return () => {
+            session.current = null;
+        };
     }, [projectId]);
 
-    const getAcknowledgedPriceUpdate = useCallback(() => {
-        if (typeof window === 'undefined') return null;
-        return parseAcknowledgedAt(localStorage.getItem(priceUpdateAckKey));
-    }, [priceUpdateAckKey]);
-
-    const acknowledgePriceUpdates = (date: Date) => {
-        if (typeof window === 'undefined') return;
-        localStorage.setItem(priceUpdateAckKey, date.toISOString());
+    const acknowledge = (date: Date | null) => {
+        if (!date || Number.isNaN(date.getTime())) return;
+        try {
+            localStorage.setItem(priceUpdateAckKey, date.toISOString());
+        } catch {
+            // Storage is optional. The saved BOQ remains the source of truth.
+        }
     };
 
-    const checkPriceUpdates = useCallback(async () => {
-        if (items.length === 0) return;
+    useEffect(() => {
+        if (project?.id !== projectId || !items.length || pauseChecks) return;
+        const current = session.current;
+        if (!current) return;
+        const revision = current.revision;
+        let cancelled = false;
 
-        setIsPriceUpdateLoading(true);
-        const materialCodes = Array.from(new Set(items.map((item) => item.material_id).filter(Boolean)));
-        const { prices, error: priceError } = await getLatestWeeklyPrices(materialCodes);
-        if (priceError) {
-            setIsPriceUpdateLoading(false);
-            return;
-        }
+        const check = async () => {
+            const codes = Array.from(new Set(items.map(item => item.material_id).filter(Boolean)));
+            const result = await getLatestWeeklyPrices(codes).catch(() => null);
+            if (cancelled || current !== session.current || revision !== current.revision || !result || result.error) return;
 
-        const acknowledgedAt = getAcknowledgedPriceUpdate();
-        const updates = findPriceUpdates(items, prices, acknowledgedAt);
-
-        setPriceUpdates(updates);
-        setIsPriceUpdateLoading(false);
-    }, [getAcknowledgedPriceUpdate, items]);
+            let acknowledgedAt = null;
+            try {
+                acknowledgedAt = parseAcknowledgedAt(localStorage.getItem(priceUpdateAckKey));
+            } catch {
+                // Compare with saved rates even when storage is blocked.
+            }
+            const remaining = findPriceUpdates(items, result.prices, acknowledgedAt);
+            setOffer(remaining.length ? { projectId, remaining, latest: newestPriceUpdateAt(remaining), saving: false } : null);
+        };
+        void check();
+        return () => { cancelled = true; };
+    }, [project?.id, projectId, items, priceUpdateAckKey, pauseChecks]);
 
     useEffect(() => {
-        if (!project || items.length === 0) return;
-        checkPriceUpdates();
-    }, [project, items, checkPriceUpdates]);
-
-    useEffect(() => {
-        if (!project || priceUpdates.length === 0 || !profileId) return;
-        if (priceNotificationSentRef.current) return;
-        if (project.owner_id !== profileId) return;
-
+        if (!project || !batch || batch.retry || !profileId || project.owner_id !== profileId) return;
+        const current = session.current;
+        if (!current || current.notified) return;
+        const revision = current.revision;
+        current.notified = true;
         const notify = async () => {
             const { notification } = await getLatestProjectNotification(project.id, profileId, 'price_update');
-            if (notification) {
-                const last = new Date(notification.created_at);
-                const today = new Date();
-                if (last.toDateString() === today.toDateString()) {
-                    return;
-                }
-            }
+            if (current !== session.current || current.revision !== revision) return;
+            if (notification && new Date(notification.created_at).toDateString() === new Date().toDateString()) return;
 
             await createProjectNotification({
                 project_id: project.id,
                 user_id: profileId,
                 type: 'price_update',
                 title: 'Material prices updated',
-                message: `New average prices available for ${previewPriceUpdates(priceUpdates)}. Review and update your BOQ averages.`,
+                message: `New average prices available for ${previewPriceUpdates(batch.remaining)}. Review and update your BOQ averages.`,
             });
         };
 
-        notify();
-        priceNotificationSentRef.current = true;
-    }, [priceUpdates, project, profileId]);
+        void notify().catch(() => { current.notified = false; });
+    }, [batch, project, profileId]);
 
     const handleApplyPriceUpdates = async () => {
-        if (priceUpdates.length === 0) return;
-        setIsPriceUpdateLoading(true);
+        const current = session.current;
+        if (!current || !batch || batch.saving || current.busy || current.projectId !== projectId) return;
+        current.busy = true;
+        current.revision++;
+        setOffer({ ...batch, saving: true });
 
         try {
-            await Promise.all(
-                priceUpdates.map((update) =>
-                    updateBOQItem(update.itemId, {
-                        unit_price_usd: update.newPriceUsd,
-                        unit_price_zwg: update.newPriceUsd * exchangeRate,
-                    })
-                )
-            );
-
-            const nextItems = applyPriceUpdatesToItems(items, priceUpdates, exchangeRate);
-
-            setItems(nextItems);
-
-            const newTotal = estimateFromPrices(nextItems);
-
-            await updateProject(projectId, {
-                total_usd: newTotal,
-                total_zwg: newTotal * exchangeRate,
-            });
-            setProject(prev => prev ? { ...prev, total_usd: newTotal, total_zwg: newTotal * exchangeRate } : prev);
-
-            if (latestPriceUpdateAt) {
-                acknowledgePriceUpdates(latestPriceUpdateAt);
+            const result = await savePriceUpdates(projectId, items, batch, exchangeRate, () => current === session.current);
+            if (!result || current !== session.current) return;
+            setItems(result.items);
+            if (result.totals) {
+                setProject(prev => prev?.id === projectId ? { ...prev, ...result.totals } : prev);
             }
-            setPriceUpdates([]);
+            if (result.pending) {
+                setOffer({ ...result.pending, projectId, saving: false });
+                showError(result.pending.remaining.length ? 'Some prices still need attention' : 'Could not confirm the project total');
+                return;
+            }
+            acknowledge(batch.latest);
+            setOffer(null);
             success('Average prices updated');
-        } catch {
-            showError('Failed to update prices');
         } finally {
-            setIsPriceUpdateLoading(false);
+            current.busy = false;
         }
     };
 
     const handleIgnorePriceUpdates = () => {
-        if (latestPriceUpdateAt) {
-            acknowledgePriceUpdates(latestPriceUpdateAt);
-        }
-        setPriceUpdates([]);
+        const current = session.current;
+        // Also after a failed retry: a line that keeps failing must not trap the card.
+        if (!current || !batch || batch.saving || current.busy || current.projectId !== projectId) return;
+        current.revision++;
+        acknowledge(batch.latest);
+        setOffer(null);
     };
 
     return {
-        priceUpdates,
-        priceUpdatePreview,
-        isPriceUpdateLoading,
+        priceUpdates: batch?.remaining ?? [],
+        priceUpdatePreview: { names: previewPriceUpdates(batch?.remaining ?? []), retry: batch?.retry },
+        isPriceUpdateLoading: Boolean(batch?.saving),
         handleApplyPriceUpdates,
         handleIgnorePriceUpdates,
     };

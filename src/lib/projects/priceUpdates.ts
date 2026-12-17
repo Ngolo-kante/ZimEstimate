@@ -1,9 +1,9 @@
 // ─── Price updates for a project's BOQ ───────────────────────────────────────
 // The project workspace compares each line's average price with the latest
-// weekly price and offers to apply the difference. Moved out of the page
-// unchanged so it can be tested on its own.
+// weekly price and offers to apply the difference.
 
-import type { BOQItem } from '@/lib/database.types';
+import type { BOQItem, Project } from '@/lib/database.types';
+import { getBOQItems, getProject, updateBOQItem, updateProject } from '@/lib/services/projects';
 
 export type PriceUpdate = {
     itemId: string;
@@ -100,3 +100,132 @@ export const estimateFromPrices = (items: BOQItem[]): number =>
         const priceUsd = Number(item.unit_price_usd) || 0;
         return sum + qty * priceUsd;
     }, 0);
+
+export type PriceUpdateBatch = {
+    remaining: PriceUpdate[];
+    // Keep the original watermark even if the newest line succeeds first.
+    latest: Date | null;
+    retry?: {
+        exchangeRate: number;
+        totalPending: boolean;
+        verify: 'lines' | 'total' | null;
+    };
+};
+
+type Totals = Pick<Project, 'total_usd' | 'total_zwg'>;
+type SaveResult = {
+    items: BOQItem[];
+    totals: Totals | null;
+    pending: PriceUpdateBatch | null;
+};
+
+// The saved money columns can round to cents.
+function matchesAmount(saved: number, requested: number) {
+    return saved != null && (Number(saved) === requested ||
+        Number(saved) === Math.round((requested + Number.EPSILON) * 100) / 100);
+}
+
+function matchesPrice(row: BOQItem, update: PriceUpdate, rate: number) {
+    return matchesAmount(row.unit_price_usd, update.newPriceUsd)
+        && matchesAmount(row.unit_price_zwg, update.newPriceUsd * rate);
+}
+
+function outstandingPrices(rows: BOQItem[], updates: PriceUpdate[], rate: number) {
+    const byId = new Map(rows.map(row => [row.id, row]));
+    return updates.flatMap(update => {
+        const row = byId.get(update.itemId);
+        if (!row) return [update];
+        if (matchesPrice(row, update, rate)) return [];
+        const currentPriceUsd = Number(row.unit_price_usd);
+        const deltaPercent = currentPriceUsd > 0 ? ((update.newPriceUsd - currentPriceUsd) / currentPriceUsd) * 100 : 0;
+        return [{ ...update, currentPriceUsd, deltaPercent }];
+    });
+}
+
+function matchesTotal(row: Totals, target: Totals) {
+    return matchesAmount(row.total_usd, target.total_usd) && matchesAmount(row.total_zwg, target.total_zwg);
+}
+
+async function readLines(projectId: string, expected: BOQItem[]) {
+    const result = await getBOQItems(projectId).catch(() => null);
+    if (!result || result.error) return null;
+    const ids = new Set(result.items.map(item => item.id));
+    // Never calculate a smaller total from a missing or incomplete response.
+    if (result.items.some(item => item.project_id !== projectId) || expected.some(item => !ids.has(item.id))) return null;
+    return result.items;
+}
+
+async function readTotal(projectId: string) {
+    const result = await getProject(projectId).catch(() => null);
+    return result && !result.error && result.project?.id === projectId ? result.project : null;
+}
+
+/** Confirm the lines first. A lost response can mean the write already landed. */
+export async function savePriceUpdates(
+    projectId: string,
+    items: BOQItem[],
+    batch: PriceUpdateBatch,
+    exchangeRate: number,
+    isCurrent: () => boolean,
+): Promise<SaveResult | null> {
+    const rate = batch.retry?.exchangeRate ?? exchangeRate;
+    let rows = items;
+    // If verification itself failed, read before retrying any ambiguous write.
+    if (batch.retry?.verify === 'lines') {
+        const saved = await readLines(projectId, items);
+        if (!saved) return { items, totals: null, pending: batch };
+        rows = saved;
+    }
+    if (!isCurrent()) return null;
+    let remaining = outstandingPrices(rows, batch.remaining, rate);
+    const pending = (totalPending: boolean, verify: 'lines' | 'total' | null): PriceUpdateBatch => ({
+        remaining, latest: batch.latest, retry: { exchangeRate: rate, totalPending, verify },
+    });
+
+    const writes = await Promise.allSettled(remaining.map(async update => {
+        const { item, error } = await updateBOQItem(update.itemId, {
+            unit_price_usd: update.newPriceUsd,
+            unit_price_zwg: update.newPriceUsd * rate,
+        });
+        if (error || !item || item.id !== update.itemId || item.project_id !== projectId) return null;
+        return item;
+    }));
+    if (!isCurrent()) return null;
+    const confirmed = new Map<string, BOQItem>();
+    for (const write of writes) {
+        if (write.status === 'fulfilled' && write.value) confirmed.set(write.value.id, write.value);
+    }
+    if (confirmed.size) rows = rows.map(row => confirmed.get(row.id) ?? row);
+    remaining = outstandingPrices(rows, batch.remaining, rate);
+    if (remaining.length) {
+        const saved = await readLines(projectId, rows);
+        if (!isCurrent()) return null;
+        if (!saved) return { items: rows, totals: null, pending: pending(true, 'lines') };
+        rows = saved;
+        remaining = outstandingPrices(rows, batch.remaining, rate);
+        const noChange = remaining.length === batch.remaining.length && estimateFromPrices(rows) === estimateFromPrices(items);
+        if (noChange && !batch.retry?.totalPending) {
+            return { items: rows, totals: null, pending: pending(false, null) };
+        }
+    }
+
+    const usd = estimateFromPrices(rows);
+    const target = { total_usd: usd, total_zwg: usd * rate };
+    let project = batch.retry?.verify === 'total' ? await readTotal(projectId) : null;
+    if (!isCurrent()) return null;
+    if (batch.retry?.verify === 'total' && !project) {
+        return { items: rows, totals: null, pending: pending(true, 'total') };
+    }
+    if (!project || !matchesTotal(project, target)) {
+        const result = await updateProject(projectId, target).catch(() => null);
+        if (!isCurrent()) return null;
+        project = result && !result.error && result.project?.id === projectId && matchesTotal(result.project, target)
+            ? result.project : await readTotal(projectId);
+    }
+    const saved = project && matchesTotal(project, target);
+    return {
+        items: rows,
+        totals: project && { total_usd: project.total_usd, total_zwg: project.total_zwg },
+        pending: saved && !remaining.length ? null : pending(!saved, project ? null : 'total'),
+    };
+}

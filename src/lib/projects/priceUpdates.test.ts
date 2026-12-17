@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     applyPriceUpdatesToItems,
     estimateFromPrices,
@@ -7,9 +7,17 @@ import {
     parseAcknowledgedAt,
     priceUpdateAckKey,
     priceUpdatePreview,
+    savePriceUpdates,
+    type PriceUpdateBatch,
     type PriceUpdate,
 } from './priceUpdates';
 import { boqItem } from './testItems';
+import { getBOQItems, getProject, updateBOQItem, updateProject } from '@/lib/services/projects';
+import type { Project } from '@/lib/database.types';
+
+vi.mock('@/lib/services/projects', () => ({
+    getBOQItems: vi.fn(), getProject: vi.fn(), updateBOQItem: vi.fn(), updateProject: vi.fn(),
+}));
 
 const update = (overrides: Partial<PriceUpdate> = {}): PriceUpdate => ({
     itemId: 'a', materialId: 'cement-325', materialName: 'Cement', currentPriceUsd: 10, newPriceUsd: 11,
@@ -113,5 +121,136 @@ describe('applying updates', () => {
     it('leaves stored line totals alone (the estimate is worked out from prices)', () => {
         const a = boqItem({ id: 'a', unit_price_usd: 10, quantity: 2, total_usd: 20 });
         expect(applyPriceUpdatesToItems([a], [update({ itemId: 'a', newPriceUsd: 12 })], 1)[0].total_usd).toBe(20);
+    });
+});
+
+describe('saving a weekly price batch', () => {
+    const id = 'project-1';
+    const items = ['a', 'b', 'c', 'unchanged'].map(id => boqItem({ id, quantity: 1 }));
+    const remaining = ['a', 'b', 'c'].map((itemId, i) => update({
+        itemId, newPriceUsd: 11 + i, deltaPercent: 10 * (i + 1), lastUpdated: `2026-11-0${i + 1}T00:00:00Z`,
+    }));
+    const batch = { remaining, latest: latestPriceUpdateAt(remaining) };
+    const confirmed = applyPriceUpdatesToItems(items, remaining, 27);
+    const failure = new Error('Connection lost');
+    const projectAt = (usd: number) => ({ id, total_usd: usd, total_zwg: usd * 27 }) as Project;
+    const save = (rows = items, offer: PriceUpdateBatch = batch, rate = 27) =>
+        savePriceUpdates(id, rows, offer, rate, () => true);
+
+    beforeEach(() => {
+        vi.resetAllMocks();
+        vi.mocked(updateBOQItem).mockImplementation(async (id, patch) => ({
+            item: { ...items.find(item => item.id === id)!, ...patch }, error: null,
+        }));
+        vi.mocked(updateProject).mockImplementation(async (_, patch) => ({
+            project: projectAt(patch.total_usd!), error: null,
+        }));
+        vi.mocked(getBOQItems).mockResolvedValue({ items, error: null });
+        vi.mocked(getProject).mockResolvedValue({ project: projectAt(40), error: null });
+    });
+
+    it('keeps returned errors outstanding, recalculates from saved rows and retries only the missed line', async () => {
+        vi.mocked(updateBOQItem).mockResolvedValueOnce({ item: null, error: failure });
+        const saved = [items[0], ...confirmed.slice(1)];
+        vi.mocked(getBOQItems).mockResolvedValue({ items: saved, error: null });
+        const first = await save();
+        expect(first?.items).toEqual(saved);
+        expect(first?.pending?.remaining).toEqual([remaining[0]]);
+        expect(first?.pending?.latest).toEqual(batch.latest);
+        expect(first?.pending?.retry?.totalPending).toBe(false);
+        expect(updateProject).toHaveBeenCalledWith(id, { total_usd: 45, total_zwg: 1215 });
+
+        const retry = await save(first!.items, first!.pending!, 30);
+        expect(updateBOQItem).toHaveBeenLastCalledWith('a', { unit_price_usd: 11, unit_price_zwg: 297 });
+        expect(vi.mocked(updateBOQItem).mock.calls.map(([id]) => id)).toEqual(['a', 'b', 'c', 'a']);
+        expect(retry).toMatchObject({ items: confirmed, totals: { total_usd: 46, total_zwg: 1242 }, pending: null });
+    });
+
+    it('waits for every write and reconciles rejected and errored responses that actually saved', async () => {
+        const last = Promise.withResolvers<Awaited<ReturnType<typeof updateBOQItem>>>();
+        vi.mocked(updateBOQItem).mockRejectedValueOnce(failure)
+            .mockResolvedValueOnce({ item: null, error: failure })
+            .mockReturnValueOnce(last.promise);
+        vi.mocked(getBOQItems).mockResolvedValue({ items: confirmed, error: null });
+        const saving = save();
+        await Promise.resolve();
+        expect(getBOQItems).not.toHaveBeenCalled();
+        last.resolve({ item: confirmed[2], error: null });
+        expect(await saving).toMatchObject({ pending: null, items: confirmed });
+        expect(getBOQItems).toHaveBeenCalledExactlyOnceWith(id);
+        expect(updateProject).toHaveBeenCalledExactlyOnceWith(id, { total_usd: 46, total_zwg: 1242 });
+    });
+
+    it('keeps all lines and leaves the project alone if nothing saved', async () => {
+        vi.mocked(updateBOQItem).mockRejectedValue(failure);
+        expect(await save()).toMatchObject({ items, pending: { remaining }, totals: null });
+        expect(updateProject).not.toHaveBeenCalled();
+    });
+
+    it('checks both currencies and shows the saved rate even if another device changed it', async () => {
+        vi.mocked(updateBOQItem).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+        const saved = [{ ...confirmed[0], unit_price_zwg: 270 }, { ...items[1], unit_price_usd: 9 }, ...confirmed.slice(2)];
+        vi.mocked(getBOQItems).mockResolvedValue({ items: saved, error: null });
+        const result = await save();
+        expect(result?.items).toEqual(saved);
+        expect(result?.pending?.remaining.map(u => u.currentPriceUsd)).toEqual([11, 9]);
+        expect(result?.totals?.total_usd).toBe(43);
+    });
+
+    it('retains confirmed responses when verification fails, then reads before sending anything again', async () => {
+        vi.mocked(updateBOQItem).mockRejectedValueOnce(failure);
+        vi.mocked(getBOQItems).mockRejectedValueOnce(failure)
+            .mockResolvedValueOnce({ items: [], error: failure })
+            .mockResolvedValueOnce({ items: confirmed, error: null });
+        const first = await save();
+        expect(first?.items).toEqual([items[0], ...confirmed.slice(1)]);
+        expect(first?.pending?.retry?.verify).toBe('lines');
+        const offline = await save(first!.items, first!.pending!);
+        expect(offline?.pending).toEqual(first?.pending);
+        expect(updateProject).not.toHaveBeenCalled();
+        expect(await save(offline!.items, offline!.pending!)).toMatchObject({ pending: null, items: confirmed });
+        expect(updateBOQItem).toHaveBeenCalledTimes(3);
+        expect(updateProject).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries just the total when all lines saved but the project returned an error', async () => {
+        vi.mocked(updateProject).mockResolvedValueOnce({ project: null, error: failure });
+        const first = await save();
+        expect(first).toMatchObject({
+            items: confirmed, totals: { total_usd: 40 },
+            pending: { remaining: [], retry: { totalPending: true }, latest: batch.latest },
+        });
+        expect(await save(first!.items, first!.pending!)).toMatchObject({ pending: null, totals: { total_usd: 46 } });
+        expect(updateBOQItem).toHaveBeenCalledTimes(3);
+        expect(updateProject).toHaveBeenCalledTimes(2);
+    });
+
+    it('checks a rejected total against the saved project before retrying it', async () => {
+        vi.mocked(updateProject).mockRejectedValueOnce(failure);
+        vi.mocked(getProject).mockRejectedValueOnce(failure).mockResolvedValueOnce({ project: projectAt(46), error: null });
+        const first = await save();
+        expect(first?.pending?.retry?.verify).toBe('total');
+        expect(await save(first!.items, first!.pending!)).toMatchObject({ pending: null, totals: { total_usd: 46 } });
+        expect(updateBOQItem).toHaveBeenCalledTimes(3);
+        expect(updateProject).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the actual rounded line price and verifies a lost total response at stored precision', async () => {
+        const line = { ...items[0], quantity: 2 };
+        const rounded = { ...line, unit_price_usd: 11.12, unit_price_zwg: 300.35 };
+        vi.mocked(updateBOQItem).mockResolvedValueOnce({ item: rounded, error: null });
+        vi.mocked(updateProject).mockRejectedValueOnce(failure);
+        vi.mocked(getProject).mockResolvedValueOnce({ project: projectAt(22.24), error: null });
+        const result = await save([line], { ...batch, remaining: [update({ newPriceUsd: 11.124 })] });
+        expect(result).toMatchObject({ pending: null, items: [rounded], totals: { total_usd: 22.24 } });
+        expect(updateProject).toHaveBeenCalledExactlyOnceWith(id, { total_usd: 22.24, total_zwg: 22.24 * 27 });
+    });
+
+    it('does not write a total after the user switches project', async () => {
+        let active = true;
+        const saving = savePriceUpdates(id, items, batch, 27, () => active);
+        active = false;
+        expect(await saving).toBeNull();
+        expect(updateProject).not.toHaveBeenCalled();
     });
 });
