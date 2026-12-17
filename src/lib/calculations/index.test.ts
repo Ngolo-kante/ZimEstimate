@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { councilRequiresFullBrickWalls, estimateVisionWallDimensions, generateBOQ, generateBOQFromBasics, ManualBuilderConfig, planFloorArea } from './index';
 import { getBestPrice, getMaterialById } from '../materials';
 import { BOQ_ASSUMPTIONS } from './assumptions';
+import { estimateStageReach, typicalRoomCount } from '../estimators/stageBudgetEstimator';
 import { cleanLaborRates, isLaborCategory, laborRateFor, laborRatesFromNotes } from './laborSubstages';
 import type { DetectedRoom, DetectedWall } from '../vision/types';
 
@@ -666,6 +667,82 @@ describe('double-storey quick budgets', () => {
     });
   });
 
+  const example = { ...config, floorArea: 125, roomCount: typicalRoomCount(125), storeys: 2 as const };
+  const quantities = (items: ReturnType<typeof generateBOQFromBasics>, id: string) =>
+    items.filter(item => item.materialId === id).map(item => item.quantity);
+
+  it('prices 18 openings for the 125 m² quick budget and keeps the same wall geometry and plaster', () => {
+    expect(example.roomCount).toBe(7);
+    const items = generateBOQFromBasics(example);
+    expect(quantities(items, 'lintel-230')).toEqual([7, 4]); // 5 + 4 windows, both entrances downstairs
+    expect(quantities(items, 'lintel-115')).toEqual([4, 3]);
+    expect(line(items, 'door-exterior').quantity).toBe(2);
+    expect(line(items, 'door-interior').quantity).toBe(7);
+    expect(line(items, 'hinges-door').quantity).toBe(9);
+    expect(line(items, 'burglar-bars').quantity).toBe(9);
+    expect(line(items, 'window-sill-brick').quantity).toBe(13.5);
+    // Each floor has 32.07 m of outside wall and 10 m of partitions before deductions.
+    const walls = items.filter(item => item.materialName.includes('(Walls)'));
+    expect(walls.map(item => item.quantity)).toEqual([10418, 11084]);
+    expect(items.filter(item => item.materialName.endsWith('(Plaster)')).map(item => item.quantity)).toEqual([62, 10.2]);
+
+    const stage = estimateStageReach({
+      budgetUsd: 25000, floorAreaM2: 125, storeys: 2, wallHeightM: 3,
+      cementTypes: example.cementTypes, includeLabor: false,
+    }).rows.find(row => row.id === 'superstructure')!;
+    const structure = items.filter(item => item.category === 'superstructure');
+    expect(stage.stageCostUsd).toBeCloseTo(structure.reduce((sum, item) => sum + item.totalUsd, 0), 2);
+  });
+
+  it.each([
+    { windows: 8, doors: 8, outside: [6, 4], inside: [3, 3] },
+    { windows: 7, doors: 5, outside: [6, 3], inside: [2, 1] },
+    { windows: 1, doors: 3, outside: [3], inside: [1] },
+    { windows: 0, doors: 1, outside: [1], inside: [] },
+    { windows: 0, doors: 0, outside: [], inside: [] },
+  ])('respects explicit totals of $windows windows and $doors doors including entrances', ({ windows, doors, outside, inside }) => {
+    const items = generateBOQFromBasics({ ...example, totalWindows: windows, totalDoors: doors });
+    expect(quantities(items, 'lintel-230')).toEqual(outside);
+    expect(quantities(items, 'lintel-115')).toEqual(inside);
+    expect(line(items, 'door-exterior').quantity).toBe(Math.min(2, doors));
+    expect(line(items, 'door-interior').quantity).toBe(Math.max(0, doors - 2));
+    expect(line(items, 'lock-mortice').quantity).toBe(doors);
+    expect(line(items, 'burglar-bars').quantity).toBe(windows);
+    expect(line(items, 'window-sill-brick').quantity).toBe(windows * 1.5);
+  });
+
+  it('deducts no wall area for zero openings and still estimates omitted counts independently', () => {
+    const noOpenings = generateBOQFromBasics({ ...example, totalWindows: 0, totalDoors: 0 });
+    expect(noOpenings.filter(item => item.materialName.includes('(Walls)')).map(item => item.quantity)).toEqual([12012, 12012]);
+    const noDoors = generateBOQFromBasics({ ...example, totalDoors: 0 });
+    expect(quantities(noDoors, 'lintel-230')).toEqual([5, 4]);
+    expect(quantities(noDoors, 'lintel-115')).toEqual([]);
+    const noWindows = generateBOQFromBasics({ ...example, totalWindows: 0 });
+    expect(quantities(noWindows, 'lintel-230')).toEqual([2]);
+    expect(quantities(noWindows, 'lintel-115')).toEqual([4, 3]);
+  });
+
+  it('uses only 230 mm lintels for full-brick inside walls', () => {
+    const items = generateBOQFromBasics({ ...example, fullBrickInternalWalls: true });
+    expect(quantities(items, 'lintel-230')).toEqual([11, 7]);
+    expect(quantities(items, 'lintel-115')).toEqual([]);
+  });
+
+  it('uses room windows when the house total is absent and honours an override across separate scopes', () => {
+    const rooms = [{ id: 'a', label: 'Room', length: 5, width: 5, windows: 3, doors: 1, materialId: 'brick-common' }];
+    const items = generateBOQFromBasics({ ...example, rooms });
+    expect(quantities(items, 'lintel-230')).toEqual([4, 1]);
+    expect(line(items, 'burglar-bars').quantity).toBe(3);
+    const override = { ...example, rooms, totalWindows: 0, totalDoors: 4 };
+    const structure = generateBOQFromBasics({ ...override, scope: 'superstructure' });
+    expect(quantities(structure, 'lintel-230')).toEqual([2]);
+    expect(quantities(structure, 'lintel-115')).toEqual([1, 1]);
+    const finishes = generateBOQFromBasics({ ...override, scope: 'finishing' });
+    expect(line(finishes, 'window-steel').quantity).toBe(0);
+    expect(line(finishes, 'glass-4mm').quantity).toBe(0);
+    expect(line(finishes, 'hinges-door').quantity).toBe(4);
+  });
+
   it('splits total area and rooms evenly, adding the shared slab, stair and upper structure with one roof', () => {
     const single = generateBOQFromBasics(config);
     const double = generateBOQFromBasics({ ...config, storeys: 2 });
@@ -674,8 +751,11 @@ describe('double-storey quick budgets', () => {
     expect(slab.calculationNote).toContain('120m² @ 150mm');
     expect(slab.quantity).toBeCloseTo(120 * 0.15 * (1 + BOQ_ASSUMPTIONS.concrete.waste.urban) * 0.5, 1);
     expect(double.find((item) => item.materialName === 'Rebar Y12 (Staircase)')?.quantity).toBe(Math.ceil(120 / (0.888 * 6)));
-    expect(double.find((item) => item.materialName === 'Red Common Brick (Walls) (Upper floor)')?.quantity)
-      .toBe(double.find((item) => item.materialName === 'Red Common Brick (Walls)')?.quantity);
+    expect(quantities(double, 'lintel-230')).toEqual([10, 8]);
+    expect(quantities(double, 'lintel-115')).toEqual([7, 7]);
+    // Only the ground floor loses brickwork for the two entrances.
+    expect(double.find((item) => item.materialName === 'Red Common Brick (Walls) (Upper floor)')!.quantity)
+      .toBeGreaterThan(double.find((item) => item.materialName === 'Red Common Brick (Walls)')!.quantity);
     expect(double.some((item) => item.materialName.includes('(Ring Beam) (Upper floor)'))).toBe(true);
     expect(double.some((item) => item.materialName.includes('Lintels') && item.materialName.endsWith('(Upper floor)'))).toBe(true);
     expect(line(double, 'ceiling-board').quantity).toBeCloseTo(120 * 0.95, 1);

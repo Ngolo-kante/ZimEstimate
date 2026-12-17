@@ -140,11 +140,8 @@ function calculateSuperstructureFromRooms(
 
   const totalFloorArea = config.floorArea || rooms.reduce((sum, r) => sum + (r.length * r.width), 0);
   // Walls stand on the slab, full height; the foundation walls are below it.
-  const openings = wallOpenings(
-    config.totalWindows || rooms.reduce((sum, r) => sum + (r.windows || 0), 0) || Math.ceil(totalFloorArea / 15),
-    config.totalDoors,
-    rooms.length,
-  );
+  const windows = config.totalWindows || rooms.reduce((sum, r) => sum + (r.windows || 0), 0) || Math.ceil(totalFloorArea / 15);
+  const openings = wallOpenings(planOpenings(windows, config.totalDoors, rooms.length));
   const externalWallArea = Math.max(0, perimeter * wallHeight - openings.external);
   const internalWallArea = Math.max(0, internalWallLength * wallHeight - openings.internal);
 
@@ -204,6 +201,7 @@ export function generateBOQFromBasics(config: ManualBuilderConfig): GeneratedBOQ
   const doubleStorey = config.storeys === 2;
   const floorArea = doubleStorey ? totalFloorArea / 2 : totalFloorArea;
   const roomCount = doubleStorey ? totalRoomCount / 2 : totalRoomCount;
+  const house = doubleStorey ? twoStoreyOpenings(config) : undefined;
   const brickType = (brickTypes && brickTypes.length > 0) ? brickTypes[0] : 'common';
   const cementType = (cementTypes && cementTypes.length > 0) ? cementTypes[0] : 'cement_325';
   const { perimeter, internalWallLength } = estimateDimensions(floorArea, roomCount);
@@ -232,24 +230,24 @@ export function generateBOQFromBasics(config: ManualBuilderConfig): GeneratedBOQ
   // ============================================
   if (hasScope('superstructure')) {
     // Use Detailed logic if rooms exist, else Fallback
-    if (doubleStorey) {
+    if (house) {
       const wallConfig = { brickType, cementType, wallHeight, fullBrickInternalWalls: config.fullBrickInternalWalls };
-      const windows = Math.ceil((config.totalWindows || Math.ceil(totalFloorArea / 15)) / 2);
-      const doors = config.totalDoors ? Math.ceil(config.totalDoors / 2) : undefined;
-      items.push(...calculateSuperstructure(perimeter, internalWallLength, wallConfig, wallOpenings(windows, doors, roomCount), locationType));
-      items.push(...lintelItems(windows, doors, roomCount, config.fullBrickInternalWalls));
-      items.push(...upperFloorStructureItems({ area: floorArea, perimeter, internalWallLength, windows, doors, roomCount, config: wallConfig, locationType }));
+      items.push(...calculateSuperstructure(perimeter, internalWallLength, wallConfig, wallOpenings(house.ground), locationType));
+      items.push(...lintelItems(house.ground, config.fullBrickInternalWalls));
+      items.push(...upperFloorStructureItems({ area: floorArea, perimeter, internalWallLength, openings: house.upper, config: wallConfig, locationType }));
     } else if (rooms && rooms.length > 0) {
       items.push(...calculateSuperstructureFromRooms(config, perimeter, internalWallLength, locationType));
 
       const totalWallLen = perimeter + internalWallLength;
 
       items.push(...ringBeamItems(totalWallLen, wallHeight, cementType, locationType));
-      items.push(...lintelItems(config.totalWindows || rooms.reduce((sum, r) => sum + (r.windows || 0), 0) || Math.ceil(floorArea / 15), config.totalDoors, roomCount, config.fullBrickInternalWalls));
+      const windows = config.totalWindows || rooms.reduce((sum, r) => sum + (r.windows || 0), 0) || Math.ceil(floorArea / 15);
+      items.push(...lintelItems(planOpenings(windows, config.totalDoors, roomCount), config.fullBrickInternalWalls));
 
     } else {
       // Walls stand on the slab, full height; the foundation walls are below it.
-      const openings = wallOpenings(config.totalWindows || Math.ceil(floorArea / 15), config.totalDoors, roomCount);
+      const schedule = planOpenings(config.totalWindows || Math.ceil(floorArea / 15), config.totalDoors, roomCount);
+      const openings = wallOpenings(schedule);
       const units = wallUnitsFor(brickInfo, perimeter * wallHeight - openings.external, internalWallLength * wallHeight - openings.internal, masonryWasteMultiplier, config.fullBrickInternalWalls);
       // One line per brick: the same brick for inside and outside walls is bought together.
       for (const unit of units) {
@@ -263,7 +261,7 @@ export function generateBOQFromBasics(config: ManualBuilderConfig): GeneratedBOQ
 
       const totalLen = perimeter + internalWallLength;
       items.push(...ringBeamItems(totalLen, wallHeight, cementType, locationType));
-      items.push(...lintelItems(config.totalWindows || Math.ceil(floorArea / 15), config.totalDoors, roomCount, config.fullBrickInternalWalls));
+      items.push(...lintelItems(schedule, config.fullBrickInternalWalls));
     }
   }
 
@@ -278,7 +276,11 @@ export function generateBOQFromBasics(config: ManualBuilderConfig): GeneratedBOQ
   // FINISHING (Add Windows Sills)
   // ============================================
   if (hasScope('finishing')) {
-    const totalWindows = config.totalWindows || (rooms ? rooms.reduce((sum, r) => sum + r.windows, 0) : Math.ceil(totalFloorArea / 15));
+    const openings = house?.total ?? planOpenings(
+      config.totalWindows || (rooms ? rooms.reduce((sum, r) => sum + r.windows, 0) : Math.ceil(totalFloorArea / 15)),
+      config.totalDoors, totalRoomCount,
+    );
+    const totalWindows = openings.windows;
     const sillLength = totalWindows * 1.5;
 
     items.push(createBOQItem(
@@ -296,8 +298,8 @@ export function generateBOQFromBasics(config: ManualBuilderConfig): GeneratedBOQ
       wallHeight,
       perimeter: perimeter * (doubleStorey ? 2 : 1),
       internalWallLength: internalWallLength * (doubleStorey ? 2 : 1),
-      totalWindows,
-      totalDoors: config.totalDoors,
+      openings,
+      detectedDoors: config.totalDoors,
       cementType: getFirstValue(cementTypes) as CementType,
       finishLevel: normalizeFinishLevel(config.finishLevel),
       ...(doubleStorey ? { ceilingFloorAreaM2: floorArea } : {}),
@@ -440,11 +442,38 @@ export function councilRequiresFullBrickWalls(city?: string | null): boolean {
   return /harare|bulawayo/i.test(city ?? '');
 }
 
-/** Window and door openings, taken out of the wall areas they sit in. */
-function wallOpenings(totalWindows: number, totalDoors: number | undefined, roomCount: number): { external: number; internal: number } {
-  const interiorDoors = totalDoors && totalDoors > 0 ? Math.max(0, totalDoors - EXTERIOR_DOOR_COUNT) : Math.max(1, roomCount);
+type OpeningSchedule = { windows: number; exteriorDoors: number; interiorDoors: number };
+
+/** Single-storey estimates and uploaded plans retain their per-plan entrance allowance. */
+function planOpenings(windows: number, totalDoors: number | undefined, roomCount: number): OpeningSchedule {
   return {
-    external: Math.max(0, totalWindows) * WINDOW_OPENING_M2 + EXTERIOR_DOOR_COUNT * DOOR_OPENING_M2,
+    windows,
+    exteriorDoors: EXTERIOR_DOOR_COUNT,
+    interiorDoors: totalDoors && totalDoors > 0 ? Math.max(0, totalDoors - EXTERIOR_DOOR_COUNT) : Math.max(1, roomCount),
+  };
+}
+
+/** Basic estimates describe both floors together. Keep fractional room shares for geometry only. */
+function twoStoreyOpenings(config: ManualBuilderConfig) {
+  const roomWindows = config.rooms?.length ? config.rooms.reduce((sum, room) => sum + room.windows, 0) : undefined;
+  const windows = Math.max(0, Math.ceil(config.totalWindows ?? roomWindows ?? config.floorArea / 15));
+  const defaultDoors = Math.max(1, config.roomCount) + EXTERIOR_DOOR_COUNT;
+  const doors = Math.max(0, Math.ceil(config.totalDoors ?? defaultDoors));
+  const exteriorDoors = Math.min(EXTERIOR_DOOR_COUNT, doors);
+  const interiorDoors = doors - exteriorDoors;
+  // Front and back entrances stay downstairs, along with any odd window or inside door.
+  const upper = { windows: Math.floor(windows / 2), exteriorDoors: 0, interiorDoors: Math.floor(interiorDoors / 2) };
+  return {
+    total: { windows, exteriorDoors, interiorDoors },
+    ground: { windows: windows - upper.windows, exteriorDoors, interiorDoors: interiorDoors - upper.interiorDoors },
+    upper,
+  };
+}
+
+/** Window and door openings, taken out of the wall areas they sit in. */
+function wallOpenings({ windows, exteriorDoors, interiorDoors }: OpeningSchedule): { external: number; internal: number } {
+  return {
+    external: Math.max(0, windows) * WINDOW_OPENING_M2 + exteriorDoors * DOOR_OPENING_M2,
     internal: interiorDoors * DOOR_OPENING_M2,
   };
 }
@@ -456,11 +485,13 @@ function wallOpenings(totalWindows: number, totalDoors: number | undefined, room
  * Outside walls are one brick, so 230 mm lintels; inside doors take 115 mm
  * unless the council wants inside walls a full brick too.
  */
-function lintelItems(totalWindows: number, totalDoors: number | undefined, roomCount: number, fullBrickInternalWalls?: boolean): GeneratedBOQItem[] {
-  const interiorDoors = totalDoors && totalDoors > 0 ? Math.max(0, totalDoors - EXTERIOR_DOOR_COUNT) : Math.max(1, roomCount);
-  const outside = Math.max(0, totalWindows) + EXTERIOR_DOOR_COUNT;
-  const items = [createBOQItem('lintel-230', 'Precast Lintels 230mm', 'superstructure', outside + (fullBrickInternalWalls ? interiorDoors : 0), 'each',
-    `${totalWindows} windows and ${EXTERIOR_DOOR_COUNT} outside doors${fullBrickInternalWalls ? ` + ${interiorDoors} inside doors (full-brick inside walls)` : ''}. Check lengths with your supplier`)];
+function lintelItems({ windows, exteriorDoors, interiorDoors }: OpeningSchedule, fullBrickInternalWalls?: boolean): GeneratedBOQItem[] {
+  const fullWidth = Math.max(0, windows) + exteriorDoors + (fullBrickInternalWalls ? interiorDoors : 0);
+  const items: GeneratedBOQItem[] = [];
+  if (fullWidth > 0) {
+    items.push(createBOQItem('lintel-230', 'Precast Lintels 230mm', 'superstructure', fullWidth, 'each',
+      `${windows} windows and ${exteriorDoors} outside doors${fullBrickInternalWalls ? ` + ${interiorDoors} inside doors (full-brick inside walls)` : ''}. Check lengths with your supplier`));
+  }
   if (!fullBrickInternalWalls && interiorDoors > 0) {
     items.push(createBOQItem('lintel-115', 'Precast Lintels 115mm', 'superstructure', interiorDoors, 'each', `${interiorDoors} inside doors. Check lengths with your supplier`));
   }
@@ -915,11 +946,10 @@ const FINISH_LEVEL_SPEC: Record<FinishLevel, {
   floorTileCoverage: number;
   paintCoats: number;
   wetWallHeightM: number;
-  exteriorDoors: number;
 }> = {
-  economy: { floorTileCoverage: 0.25, paintCoats: 1.5, wetWallHeightM: 1.2, exteriorDoors: 2 },
-  standard: { floorTileCoverage: 1, paintCoats: 2, wetWallHeightM: 1.5, exteriorDoors: 2 },
-  premium: { floorTileCoverage: 1, paintCoats: 3, wetWallHeightM: 2.1, exteriorDoors: 2 },
+  economy: { floorTileCoverage: 0.25, paintCoats: 1.5, wetWallHeightM: 1.2 },
+  standard: { floorTileCoverage: 1, paintCoats: 2, wetWallHeightM: 1.5 },
+  premium: { floorTileCoverage: 1, paintCoats: 3, wetWallHeightM: 2.1 },
 };
 
 export function normalizeFinishLevel(value?: string): FinishLevel {
@@ -970,13 +1000,14 @@ function calculateFinishes(input: {
   wallHeight: number;
   perimeter: number;
   internalWallLength: number;
-  totalWindows: number;
-  totalDoors?: number;
+  openings: OpeningSchedule;
+  detectedDoors?: number; // Original count for the calculation note only.
   cementType: CementType;
   finishLevel: FinishLevel;
   ceilingFloorAreaM2?: number;
 }): GeneratedBOQItem[] {
-  const { floorArea, roomCount, wallHeight, perimeter, internalWallLength, totalWindows, totalDoors, cementType, finishLevel } = input;
+  const { floorArea, roomCount, wallHeight, perimeter, internalWallLength, cementType, finishLevel } = input;
+  const { windows: totalWindows, exteriorDoors, interiorDoors } = input.openings;
   const items: GeneratedBOQItem[] = [];
   const quality = getBuildQuality(cementType);
   const spec = FINISH_LEVEL_SPEC[finishLevel];
@@ -1033,14 +1064,15 @@ function calculateFinishes(input: {
   items.push(createBOQItem('ceiling-board', 'Ceiling Board', 'finishing', roundTo(ceilingArea, 1), 'per m²', `${ceilingFloorArea}m² ceiling${input.ceilingFloorAreaM2 !== undefined ? '. Ground floor ceiling is the slab underside (plastered); not priced here.' : ''}`));
   items.push(createBOQItem('cornice', 'Cornice', 'finishing', corniceLengths, 'per 4m length', 'Ceiling perimeter'));
 
-  // Joinery — use the reviewed upload count when available; otherwise assume
-  // one interior door per room plus front and back doors.
-  const exteriorDoors = spec.exteriorDoors;
-  const interiorDoors = totalDoors && totalDoors > 0 ? Math.max(0, totalDoors - exteriorDoors) : Math.max(1, roomCount);
-  items.push(createBOQItem('door-interior', 'Interior Door', 'finishing', interiorDoors, 'each', totalDoors && totalDoors > 0 ? `${totalDoors} doors detected, less ${exteriorDoors} entrance doors` : `${roomCount} rooms`));
-  items.push(createBOQItem('door-exterior', 'Exterior Door', 'finishing', exteriorDoors, 'each', 'Front and back'));
-  items.push(createBOQItem('hinges-door', 'Door Hinges', 'finishing', interiorDoors + exteriorDoors, 'per pair', 'One pair per door'));
-  items.push(createBOQItem('lock-mortice', 'Mortice Lock', 'finishing', interiorDoors + exteriorDoors, 'each', 'One per door'));
+  // Joinery and hardware use the whole-house schedule.
+  const doors = interiorDoors + exteriorDoors;
+  const doorNote = input.detectedDoors && input.detectedDoors > 0
+    ? `${input.detectedDoors} doors detected, less ${exteriorDoors} entrance doors`
+    : `${roomCount} rooms`;
+  items.push(createBOQItem('door-interior', 'Interior Door', 'finishing', interiorDoors, 'each', doors ? doorNote : 'No doors'));
+  items.push(createBOQItem('door-exterior', 'Exterior Door', 'finishing', exteriorDoors, 'each', exteriorDoors === EXTERIOR_DOOR_COUNT ? 'Front and back' : exteriorDoors ? 'One entrance' : 'No entrances'));
+  items.push(createBOQItem('hinges-door', 'Door Hinges', 'finishing', doors, 'per pair', 'One pair per door'));
+  items.push(createBOQItem('lock-mortice', 'Mortice Lock', 'finishing', doors, 'each', 'One per door'));
   items.push(createBOQItem('window-steel', 'Steel Window Frames', 'finishing', roundTo(totalWindows * WINDOW_AREA_M2, 1), 'per m²', `${totalWindows} windows`));
   // Steel frames are sold unglazed; most Zimbabwe houses also bar every window.
   items.push(createBOQItem('glass-4mm', 'Clear Glass 4mm', 'finishing', roundTo(totalWindows * WINDOW_AREA_M2 * GLAZED_SHARE, 1), 'per m²', `Glazing for ${totalWindows} windows`));
@@ -1276,17 +1308,15 @@ function upperFloorStructureItems(input: {
   area: number;
   perimeter: number;
   internalWallLength: number;
-  windows: number;
-  doors: number | undefined;
-  roomCount: number;
+  openings: OpeningSchedule;
   config: WallConfig;
   locationType: LocationType;
 }): GeneratedBOQItem[] {
-  const { area, perimeter, internalWallLength, windows, doors, roomCount, config, locationType } = input;
+  const { area, perimeter, internalWallLength, openings, config, locationType } = input;
   const slab = upperFloorSlabItems(area, getFirstValue(config.cementType), locationType);
   const upperItems = [
-    ...calculateSuperstructure(perimeter, internalWallLength, config, wallOpenings(windows, doors, roomCount), locationType),
-    ...lintelItems(windows, doors, roomCount, config.fullBrickInternalWalls),
+    ...calculateSuperstructure(perimeter, internalWallLength, config, wallOpenings(openings), locationType),
+    ...lintelItems(openings, config.fullBrickInternalWalls),
   ];
   for (const item of upperItems) {
     item.materialName += ' (Upper floor)';
@@ -1343,16 +1373,15 @@ export function generateBOQ(
   }
 
   if (hasScope('superstructure')) {
-    allItems.push(...calculateSuperstructure(perimeterLength, internalWallLength, config, wallOpenings(windows, detectedDoors, rooms.length), locationType));
-    allItems.push(...lintelItems(windows, detectedDoors, rooms.length, config.fullBrickInternalWalls));
+    const ground = planOpenings(windows, detectedDoors, rooms.length);
+    allItems.push(...calculateSuperstructure(perimeterLength, internalWallLength, config, wallOpenings(ground), locationType));
+    allItems.push(...lintelItems(ground, config.fullBrickInternalWalls));
     if (doubleStorey) {
       allItems.push(...upperFloorStructureItems({
         area: upperArea,
         perimeter: perimeterLength * upperWallScale,
         internalWallLength: internalWallLength * upperWallScale,
-        windows: upperWindows,
-        doors: upperDoors,
-        roomCount: upperRoomCount,
+        openings: planOpenings(upperWindows, upperDoors, upperRoomCount),
         config,
         locationType,
       }));
@@ -1365,6 +1394,7 @@ export function generateBOQ(
 
   if (hasScope('finishing')) {
     const allWindows = windows + upperWindows;
+    const allDoors = doubleStorey ? groundDoors + upperDoors : detectedDoors;
     allItems.push(createBOQItem('window-sill-brick', 'Window Sill (Brick)', 'finishing', allWindows * 1.5, 'per meter', `${allWindows} windows`));
     allItems.push(...calculateFinishes({
       floorArea: doubleStorey ? totalArea + upperArea : roomArea,
@@ -1372,8 +1402,8 @@ export function generateBOQ(
       wallHeight: config.wallHeight,
       perimeter: perimeterLength * (1 + upperWallScale),
       internalWallLength: internalWallLength * (1 + upperWallScale),
-      totalWindows: allWindows,
-      totalDoors: doubleStorey ? groundDoors + upperDoors : detectedDoors,
+      openings: planOpenings(allWindows, allDoors, rooms.length + upperRoomCount),
+      detectedDoors: allDoors,
       cementType: getFirstValue(config.cementType),
       finishLevel: DEFAULT_FINISH_LEVEL,
       // Still the front and back door: an upper floor's doors are inside doors.

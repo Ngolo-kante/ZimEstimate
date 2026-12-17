@@ -39,7 +39,7 @@ describe('storeys in the manual BOQ builder', () => {
   });
 
   it.each([
-    ['quick', 40563.41], ['detailed', 40408.53], ['upload', 40250.77],
+    ['quick', 40588.89], ['detailed', 40434.01], ['upload', 40260.97],
   ] as const)('prices both floors from the total area in %s mode', (mode, materialsTotal) => {
     const input = params(mode);
     const milestones = buildLiveMilestones({
