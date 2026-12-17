@@ -11,7 +11,7 @@ export function materialsBeforeLabor<T extends { category?: string | null }>(ite
 }
 
 export function groupBoqByStage<T extends { category?: string | null }>(items: readonly T[]): Record<string, T[]> {
-  const groups: Record<string, T[]> = {};
+  const groups: Record<string, T[]> = Object.create(null);
   for (const item of items) {
     const stage = boqStage(item.category);
     (groups[stage] ??= []).push(item);

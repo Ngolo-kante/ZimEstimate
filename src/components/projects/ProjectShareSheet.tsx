@@ -32,7 +32,10 @@ export default function ProjectShareSheet({ isOpen, onClose, project, items: giv
     return () => { cancelled = true; };
   }, [isOpen, givenItems, project.id]);
 
-  const summary = useMemo(() => (items ? projectShareSummary(project, items, getBrowserSiteUrl()) : null), [items, project]);
+  const { name, location } = project;
+  const summary = useMemo(() => items
+    ? projectShareSummary({ name, location }, items, getBrowserSiteUrl())
+    : null, [items, name, location]);
 
   const buildPdf = useCallback(async () => {
     const pdf = await loadPdfExport('projects_list');

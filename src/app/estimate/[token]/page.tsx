@@ -2,9 +2,9 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import MainLayout from '@/components/layout/MainLayout';
 import SharedArrival from '@/components/quick-projects/SharedArrival';
-import { priceQuickEstimate } from '@/lib/quick-projects/engine/boqEngine';
+import { formatUsdAmount, formatUsdRate, usdPartFormatter } from '@/lib/format';
 import { fetchSharedQuickEstimate } from '@/lib/quick-projects/fetchSharedEstimate';
-import { estimateName, summariseSavedEstimate } from '@/lib/quick-projects/savedEstimate';
+import { estimateName, sharedQuickQuote, summariseSavedEstimate } from '@/lib/quick-projects/savedEstimate';
 import { QUICK_TYPE_LABELS } from '@/lib/quick-projects/typeLabels';
 
 /**
@@ -17,8 +17,6 @@ import { QUICK_TYPE_LABELS } from '@/lib/quick-projects/typeLabels';
  */
 
 type Props = { params: Promise<{ token: string }> };
-
-const usd = (value: number) => `$${Math.round(value).toLocaleString('en-US')}`;
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { token } = await params;
@@ -71,19 +69,22 @@ export default async function SharedEstimatePage({ params }: Props) {
 
   const label = QUICK_TYPE_LABELS[estimate.projectType] ?? 'Quick';
   const name = estimateName(estimate.projectType, estimate.answers);
-  const items = estimate.boqItems.filter((item) => item.included !== false && !item.owned);
-  const { materialsSubtotal: materials, labour, totals } = priceQuickEstimate(estimate.boqItems, estimate.labor, estimate.markupPct);
-
-  const byCategory = items.reduce<Record<string, typeof items>>((groups, item) => {
-    (groups[item.category] ??= []).push(item);
-    return groups;
-  }, {});
+  const { items, byCategory, missing, materialsSubtotal, labour, totals, includesLabour, subtotalLabel } = sharedQuickQuote(estimate);
+  const priced = items.length > missing.size;
+  const formatPart = usdPartFormatter([materialsSubtotal, labour, totals.markupUsd], totals.grandTotalUsd);
+  const formatLine = usdPartFormatter(items.map(item => Number(item.totalCostUsd)), materialsSubtotal);
+  const stats = [
+    { label: subtotalLabel, value: priced ? formatPart(materialsSubtotal) : '—' },
+    { label: includesLabour ? 'Additional labour' : 'Labour', value: estimate.labor.enabled ? formatPart(labour) : 'Not included' },
+    ...(totals.markupUsd ? [{ label: 'Contractor markup', value: formatPart(totals.markupUsd) }] : []),
+    { label: missing.size ? 'Priced subtotal' : 'Total', value: formatUsdAmount(totals.grandTotalUsd) },
+  ];
 
   return (
     <MainLayout title="Shared estimate">
       <SharedArrival estimate={`saved_${estimate.projectType}`} />
-      <div className="mx-auto max-w-3xl px-4 py-8">
-        <p className="text-[11px] font-bold uppercase tracking-widest text-[var(--color-text-muted)]">
+      <div className="mx-auto max-w-3xl px-4 py-8 [overflow-wrap:anywhere]">
+        <p className="text-xs font-bold uppercase tracking-widest text-[var(--color-text-muted)]">
           {label} estimate · shared with you
         </p>
         <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-[var(--color-text)]">{name}</h1>
@@ -92,38 +93,54 @@ export default async function SharedEstimatePage({ params }: Props) {
           {' '}· prices in USD at Zimbabwe market rates
         </p>
 
-        <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {[
-            { label: 'Materials', value: usd(materials) },
-            { label: 'Labour', value: labour > 0 ? usd(labour) : 'Not included' },
-            ...(totals.markupUsd ? [{ label: 'Contractor markup', value: usd(totals.markupUsd) }] : []),
-            { label: 'Total', value: usd(totals.grandTotalUsd) },
-          ].map((stat) => (
-            <div key={stat.label} className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
-              <p className="text-xs font-semibold text-[var(--color-text-secondary)]">{stat.label}</p>
-              <p className="mt-1 text-xl font-extrabold tabular-nums text-[var(--color-text)]">{stat.value}</p>
-            </div>
-          ))}
-        </div>
+        {missing.size > 0 && (
+          <p className="mt-4 text-sm font-semibold text-[var(--color-text)]">
+            Add from your quote · {missing.size} {missing.size === 1 ? 'item needs' : 'items need'} a price.
+          </p>
+        )}
+        {!items.length && <p className="mt-4 text-sm">No BOQ items yet.</p>}
+        {(priced || labour > 0) && (
+          <div className={`mt-6 grid grid-cols-1 gap-3 ${totals.markupUsd ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+            {stats.map((stat) => (
+              <div key={stat.label} className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
+                <p className="text-xs font-semibold text-[var(--color-text-secondary)]">{stat.label}</p>
+                <p className="mt-1 text-xl font-extrabold tabular-nums text-[var(--color-text)]">{stat.value}</p>
+              </div>
+            ))}
+          </div>
+        )}
 
-        <div className="mt-6 overflow-hidden rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)]">
-          {Object.entries(byCategory).map(([category, rows]) => (
+        <div className="mt-6 overflow-hidden rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] empty:hidden">
+          {Array.from(byCategory, ([category, rows]) => (
             <div key={category} className="border-b border-[var(--color-border)] last:border-0">
-              <p className="bg-[var(--color-worksheet-row)] px-4 py-2 text-[11px] font-bold uppercase tracking-widest text-[var(--color-text-muted)]">
+              <p className="bg-[var(--color-worksheet-row)] px-4 py-2 text-xs font-bold uppercase tracking-widest text-[var(--color-text-muted)]">
                 {category}
               </p>
               <ul>
-                {rows.map((item) => (
-                  <li key={item.id} className="flex items-start justify-between gap-3 px-4 py-2.5 text-sm">
-                    <span className="min-w-0">
-                      <span className="block text-[var(--color-text)]">{item.description}</span>
-                      <span className="text-xs tabular-nums text-[var(--color-text-secondary)]">
-                        {item.quantity} {item.unit} × {usd(item.unitCostUsd)}
+                {rows.map((item) => {
+                  const unpriced = missing.has(item);
+                  const rate = Number(item.unitCostUsd);
+                  const total = Number(item.totalCostUsd);
+                  const quantity = Number(item.quantity).toLocaleString('en-US', { maximumFractionDigits: 8 });
+                  const storedDiffers = formatLine(item.quantity * rate) !== formatLine(total);
+                  const unitPrice = formatUsdRate(rate);
+                  return (
+                    <li key={item.id} className="flex items-start justify-between gap-3 px-4 py-2.5 text-sm">
+                      <span className="min-w-0">
+                        <span className="block text-[var(--color-text)]">{item.description}</span>
+                        <span className="text-xs tabular-nums text-[var(--color-text-secondary)]">
+                          {quantity} {item.unit}
+                          {unpriced ? ' · Add from your quote' : storedDiffers
+                            ? `${rate > 0 ? ` at ${unitPrice}` : ''} · Saved line total`
+                            : ` × ${unitPrice}`}
+                        </span>
                       </span>
-                    </span>
-                    <span className="shrink-0 font-semibold tabular-nums text-[var(--color-text)]">{usd(item.totalCostUsd)}</span>
-                  </li>
-                ))}
+                      <span className="max-w-[45%] shrink-0 text-right font-semibold tabular-nums text-[var(--color-text)]">
+                        {unpriced ? '—' : formatLine(total)}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           ))}

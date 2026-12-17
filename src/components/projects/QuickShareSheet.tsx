@@ -9,8 +9,8 @@ import ShareSheet from '@/components/share/ShareSheet';
 import { useToast } from '@/components/ui/Toast';
 import { getQuickBOQ, startSharingQuickBOQ } from '@/lib/services/quickBoq';
 import { loadPdfExport, PDF_LOAD_ERROR } from '@/lib/loadPdfExport';
-import { projectShareSummary } from '@/lib/projects/shareSummary';
-import { priceQuickEstimate } from '@/lib/quick-projects/engine/boqEngine';
+import { quickShareSummary } from '@/lib/projects/shareSummary';
+import { sharedQuickQuote } from '@/lib/quick-projects/savedEstimate';
 import { getBrowserSiteUrl } from '@/lib/siteUrl';
 import type { QuickBOQ } from '@/lib/quick-projects/engine/types';
 
@@ -33,19 +33,11 @@ export default function QuickShareSheet({ isOpen, onClose, quickId, name, typeLa
     return () => { cancelled = true; };
   }, [isOpen, quickId]);
 
-  const included = useMemo(
-    () => boq ? priceQuickEstimate(boq.boqItems, boq.labor, boq.markupPct).quotedLines : [],
-    [boq],
-  );
-  const location = (boq?.answers?.project_location as string) || null;
-
-  const summary = useMemo(() => (boq
-    ? projectShareSummary(
-        { name, location },
-        included.map((i) => ({ category: i.category, quantity: i.quantity, unit_price_usd: i.unitCostUsd, total_usd: i.totalCostUsd })),
-        getBrowserSiteUrl(),
-      )
-    : null), [boq, included, name, location]);
+  const quote = useMemo(() => boq ? sharedQuickQuote(boq) : null, [boq]);
+  const location = typeof boq?.answers?.project_location === 'string' ? boq.answers.project_location : null;
+  const summary = useMemo(() => quote
+    ? quickShareSummary({ name, location }, quote, getBrowserSiteUrl())
+    : null, [quote, name, location]);
 
   const source = useMemo(() => (boq ? { name, typeLabel, location, boqItems: boq.boqItems, labor: boq.labor, markupPct: boq.markupPct } : null), [boq, name, typeLabel, location]);
 
@@ -72,7 +64,7 @@ export default function QuickShareSheet({ isOpen, onClose, quickId, name, typeLa
       onClose={onClose}
       name={name}
       summary={summary}
-      hasItems={included.length > 0}
+      hasItems={Boolean(quote && (quote.items.length || quote.labour))}
       buildPdf={buildPdf}
       downloadPdf={downloadPdf}
       getLink={getLink}
