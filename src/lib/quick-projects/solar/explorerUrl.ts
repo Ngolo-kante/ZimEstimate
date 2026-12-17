@@ -1,5 +1,8 @@
 import { BATTERY_BRANDS, INVERTER_BRANDS, PANEL_BRANDS } from './catalog';
-import type { Objective } from './allocateBudget';
+import { allocateBudget, priorityBrands, solarAllocationTotal, type BudgetAllocation, type Objective } from './allocateBudget';
+import { BACKUP_LOADS, backupHours } from './backupHours';
+import { formatQuantity, formatUsdAmount } from '@/lib/format';
+import { parseBudgetInput } from '@/lib/estimators/budgetInput';
 import { solarLaborRate, SOLAR_INSTALL_LABOR_PCT, type SolarWiringKit } from './boq';
 
 /**
@@ -110,8 +113,8 @@ const positiveNumber = (raw: string | null, max: number): number | null => {
 export function decodeSolarExplorerState(params: URLSearchParams): Partial<SolarExplorerState> {
   const decoded: Partial<SolarExplorerState> = {};
 
-  const budget = positiveNumber(params.get('budget'), MAX_BUDGET);
-  if (budget !== null) decoded.budget = Math.round(budget);
+  const { amount } = parseBudgetInput(params.get('budget') ?? '', 'whole');
+  if (amount !== null) decoded.budget = amount;
 
   const priority = params.get('priority');
   if (OBJECTIVES.includes(priority as Objective)) decoded.objective = priority as Objective;
@@ -150,4 +153,52 @@ export function decodeSolarExplorerState(params: URLSearchParams): Partial<Solar
   if (wiring === 'full' || wiring === 'basic') decoded.wiringKit = wiring;
 
   return decoded;
+}
+
+// Keep omitted brands distinct from explicit choices, even when the choice
+// matches a default. Only an unpicked battery may switch to a cheaper unit.
+export function allocateSolarExplorer(options: Partial<SolarExplorerState> & { budget: number }) {
+  const state = { ...SOLAR_EXPLORER_DEFAULTS, ...options };
+  const brands = priorityBrands(state.objective, SOLAR_EXPLORER_DEFAULTS, options);
+  const input = {
+    ...state,
+    totalBudget: state.budget,
+    panelBrand: PANEL_BRANDS.find(b => b.brand === brands.panelBrand) ?? PANEL_BRANDS[1],
+    inverterBrand: INVERTER_BRANDS.find(b => b.brand === brands.inverterBrand) ?? INVERTER_BRANDS[0],
+    batteryBrand: BATTERY_BRANDS.find(b => b.brand === brands.batteryBrand) ?? BATTERY_BRANDS[2],
+  };
+  const result = allocateBudget(input);
+  if (!options.batteryBrand && !result.battery.units && result.storageOffer) {
+    return allocateBudget({ ...input, batteryBrand: result.storageOffer.brand });
+  }
+  return result;
+}
+
+export function solarShareSummary(budget: number, allocation: BudgetAllocation, wiringKit: SolarWiringKit) {
+  const { panels, inverter, battery, protection, installation, transport } = allocation;
+  const allocated = solarAllocationTotal(allocation);
+  const over = allocated > budget ? ` · ${formatUsdAmount(allocated - budget, true)} over budget` : '';
+  const lines = [`${formatUsdAmount(allocated, true)} allocated${over}`];
+
+  const equipment = [];
+  if (panels.count) equipment.push(`${panels.count * panels.brand.watt / 1000} kW ${panels.brand.label} panels`);
+  if (inverter.kva) equipment.push(`${inverter.kva} kVA ${inverter.brand.label} inverter`);
+  if (equipment.length) lines.push(equipment.join(' · '));
+  if (battery.units) {
+    const kwh = battery.units * battery.brand.unitKwh;
+    lines.push(`${formatQuantity(kwh)} kWh ${battery.brand.label} battery storage`);
+    if (inverter.kva && protection.cost > 0) {
+      const hours = backupHours(kwh, BACKUP_LOADS[1]);
+      lines.push(`Once installed, ${hours >= 24 ? '24 h+' : `~${hours} h`} for ${BACKUP_LOADS[1].label}`);
+    }
+  }
+
+  const extras = [];
+  if (protection.cost > 0) extras.push(wiringKit === 'basic' ? 'Basic wiring kit' : 'Full wiring kit');
+  if (installation.cost > 0 || installation.isCustom) extras.push(`Installation ${formatUsdAmount(installation.cost, true)}`);
+  if (transport.cost > 0) extras.push('Delivery');
+  if (extras.length) lines.push(extras.join(' · '));
+  if (lines.length === 1) lines.push('No items allocated');
+
+  return { headline: `Solar budget of ${formatUsdAmount(budget, true)}`, lines };
 }

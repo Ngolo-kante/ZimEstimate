@@ -4,8 +4,9 @@ import { ADD_LATER_IDS } from '@/lib/estimators/addLater';
 import { summariseSharedEstimate } from './sharedEstimate';
 import { encodeSolarExplorerState, SOLAR_EXPLORER_DEFAULTS } from '@/lib/quick-projects/solar/explorerUrl';
 import { encodeBoreholeExplorerState } from '@/lib/quick-projects/borehole/explorerUrl';
-import { allocateBudget } from '@/lib/quick-projects/solar/allocateBudget';
+import { allocateBudget, solarAllocationTotal } from '@/lib/quick-projects/solar/allocateBudget';
 import { BATTERY_BRANDS, INVERTER_BRANDS, PANEL_BRANDS } from '@/lib/quick-projects/solar/catalog';
+import { formatUsdAmount } from '@/lib/format';
 import { estimateStageReach } from '@/lib/estimators/stageBudgetEstimator';
 import { floorsFromParam, HOUSE_PROFILES } from '@/lib/estimators/houseBudgetOptions';
 
@@ -32,11 +33,78 @@ describe('link preview for a shared estimate', () => {
       redistribute: true,
       wiringKit: 'full',
     });
-    const kw = ((page.panels.count * 440) / 1000).toFixed(1);
+    const kw = page.panels.count * page.panels.brand.watt / 1000;
+    expect(summary?.headline).toBe('Solar budget of $2,500');
+    expect(summary?.lines[0]).toBe(`${formatUsdAmount(solarAllocationTotal(page), true)} allocated`);
+    expect(summary?.lines[1]).toBe(`${kw} kW JA Solar panels · ${page.inverter.kva} kVA Must inverter`);
+    expect(summary?.lines[2]).toContain(`${page.battery.units * page.battery.brand.unitKwh} kWh Dyness battery storage`);
+    expect(summary?.description).toContain('Once installed');
+    expect(summary?.description).toContain('Full wiring kit');
+    expect(summary).toEqual(summariseSharedEstimate(new URLSearchParams('mode=solar&budget=2500')));
+  });
 
-    expect(summary?.headline).toBe('What $2,500 buys in solar');
-    expect(summary?.lines[0]).toBe(`${kw} kW of panels · ${page.inverter.kva} kVA inverter`);
-    expect(summary?.lines[1]).toContain(`${(page.battery.units * page.battery.brand.unitKwh).toFixed(1)} kWh battery`);
+  it('shares battery storage alone without promising power during an outage', () => {
+    const summary = summariseSharedEstimate(new URLSearchParams('mode=solar&budget=5000&parts=battery'))!;
+    expect(summary.lines).toEqual(['$4,740 allocated', '30.72 kWh Dyness battery storage']);
+    expect(summary.description).toContain('Solar budget of $5,000. $4,740 allocated');
+    expect(summary.description).toContain('30.72 kWh Dyness battery storage');
+    expect(JSON.stringify(summary)).not.toMatch(/inverter|panels|backup|hours|fridge|system|wiring|install/i);
+  });
+
+  it('uses priority and the affordable battery on old links while respecting explicit picks', () => {
+    const quality = summariseSharedEstimate(new URLSearchParams('mode=solar&budget=5000&priority=quality'))!;
+    expect(quality.description).toMatch(/Jinko panels.*Deye inverter.*Pylontech battery/);
+    const params = new URLSearchParams('mode=solar&budget=1000');
+    const auto = summariseSharedEstimate(params)!;
+    expect(auto.description).toContain('2.56 kWh Svolt battery storage');
+    expect(auto.description).toContain('$961.40 allocated');
+    expect(auto.description).not.toMatch(/wiring|fridge/);
+    params.set('battery', 'byd');
+    const picked = summariseSharedEstimate(params)!;
+    expect(picked.description).toContain('$745.20 allocated');
+    expect(JSON.stringify(picked)).not.toMatch(/battery|kWh|fridge|wiring/i);
+  });
+
+  it('shows an exact installation quote and the overrun even when only an inverter is selected', () => {
+    const params = new URLSearchParams('mode=solar&budget=200&parts=inverter,installation&quote=15.45');
+    const summary = summariseSharedEstimate(params)!;
+    expect(summary.lines).toEqual(['$215.45 allocated · $15.45 over budget', '3 kVA Must inverter', 'Installation $15.45']);
+    expect(summary.description).toContain('$215.45 allocated · $15.45 over budget');
+    expect(JSON.stringify(summary)).not.toMatch(/battery|panels|wiring|backup/i);
+  });
+
+  it('prices only drilling and leaves out every fitted upgrade', () => {
+    const summary = summariseSharedEstimate(new URLSearchParams('mode=borehole&budget=5000&parts=drilling'))!;
+    expect(summary.lines).toEqual(['$850 allocated · Zimbabwe', '40 m drilling']);
+    expect(summary.description).toBe('Borehole budget of $5,000. $850 allocated · Zimbabwe. 40 m drilling.');
+    expect(JSON.stringify(summary)).not.toMatch(/pump|casing|tank|class|complete|working/i);
+  });
+
+  it('includes testing and flushing in the full borehole spend and shows the uncapped overrun', () => {
+    const params = new URLSearchParams('mode=borehole&budget=5000');
+    const summary = summariseSharedEstimate(params)!;
+    expect(summary.lines[0]).toBe('$5,265 allocated · $265 over budget · Zimbabwe');
+    expect(summary.description).toMatch(/Class 10 casing upgrade.*Solar pump.*10,000 L tank.*Survey & tests.*Permits.*Transport/);
+    params.set('parts', 'drilling,casing,pump,tank,services,permits,transport');
+    expect(summariseSharedEstimate(params)).toEqual(summary);
+  });
+
+  it('prices a hand-picked tank and stand without the disabled pump, casing or drilling', () => {
+    const params = new URLSearchParams('mode=borehole&budget=900&parts=tank&pump=hybrid&casing=class_9&tank=5000&combo=1');
+    const combo = summariseSharedEstimate(params)!;
+    expect(combo.lines).toEqual(['$1,000 allocated · $100 over budget · Zimbabwe', '5,000 L tank + stand combo']);
+    expect(combo.description).not.toMatch(/drilling|pump|casing/i);
+    params.set('combo', '0');
+    expect(summariseSharedEstimate(params)?.lines).toEqual(['$1,200 allocated · $300 over budget · Zimbabwe', '5,000 L tank + stand']);
+    params.set('tank', 'none');
+    expect(summariseSharedEstimate(params)?.description).toContain('No work allocated');
+  });
+
+  it.each(['borehole', 'solar'])('keeps an empty %s selection empty on the card and in the description', mode => {
+    const summary = summariseSharedEstimate(new URLSearchParams(`mode=${mode}&budget=5000&parts=`))!;
+    expect(summary.lines[0]).toContain('$0 allocated');
+    expect(summary.description).toMatch(/No (items|work) allocated/);
+    expect(JSON.stringify(summary)).not.toMatch(/panels|inverter|battery|pump|casing|tank|drilling|backup|working|complete/i);
   });
 
   it('describes the same house estimate the page shows', () => {
@@ -162,11 +230,12 @@ describe('link preview for a shared estimate', () => {
       useCombo: false,
     };
     const picked = summariseSharedEstimate(encodeBoreholeExplorerState({ ...base, userPickedComponents: true }));
-    expect(picked?.lines).toEqual(['65 m deep · Bulawayo', 'Hybrid AC/DC pump · Class 9 — mid-grade casing']);
+    expect(picked?.description).toMatch(/Bulawayo.*65 m drilling.*Class 9 casing upgrade.*Hybrid AC\/DC pump/);
+    expect(picked?.description).not.toMatch(/tank/i);
 
     const fitted = summariseSharedEstimate(encodeBoreholeExplorerState({ ...base, userPickedComponents: false }));
-    expect(fitted?.lines[0]).toBe('65 m deep · Bulawayo');
-    expect(fitted?.lines[1]).not.toContain('Hybrid');
+    expect(fitted?.description).toMatch(/Bulawayo.*65 m drilling.*Solar pump/);
+    expect(fitted?.description).not.toContain('Hybrid');
   });
 
   it('falls back to the site preview when the link describes no estimate', () => {

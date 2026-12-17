@@ -1,5 +1,11 @@
-import { LOCATION_DEFAULTS } from './catalog';
-import type { CasingGrade, PumpType, TankSize } from './pricing';
+import { parseBudgetInput } from '@/lib/estimators/budgetInput';
+import { formatQuantity, formatUsdAmount } from '@/lib/format';
+import { BOREHOLE_PRICES as P, LOCATION_DEFAULTS, boreholeAreaType } from './catalog';
+import {
+  fitBoreholeToBudget, getCasingExtras, getCasingLabel, getDrillingCost, getPumpPrice,
+  getPumpSetCost, getSurveyCost, getTankCost, getTransportCost,
+  type CasingGrade, type PumpType, type TankSize,
+} from './pricing';
 
 /**
  * The Borehole Budget Explorer's choices, as a link.
@@ -40,7 +46,13 @@ const TANKS: TankSize[] = ['2000', '2500', '5000', '10000', 'none'];
 export const MIN_DEPTH = 20;
 export const MAX_DEPTH = 160;
 const DEPTH_STEP = 5;
-const MAX_BUDGET = 1_000_000;
+
+export const BOREHOLE_EXPLORER_DEFAULTS: Pick<BoreholeExplorerState, 'depth' | 'purpose' | 'location' | 'enabledCards'> = {
+  depth: 40,
+  purpose: 'domestic',
+  location: 'other',
+  enabledCards: { drilling: true, casing: true, pump: true, tank: true, services: true, permits: true, transport: true },
+};
 
 export function encodeBoreholeExplorerState(state: BoreholeExplorerState): URLSearchParams {
   const params = new URLSearchParams();
@@ -62,10 +74,8 @@ export function encodeBoreholeExplorerState(state: BoreholeExplorerState): URLSe
 export function decodeBoreholeExplorerState(params: URLSearchParams): Partial<BoreholeExplorerState> {
   const decoded: Partial<BoreholeExplorerState> = {};
 
-  const budget = Number(params.get('budget'));
-  if (params.get('budget') !== null && Number.isFinite(budget) && budget > 0 && budget <= MAX_BUDGET) {
-    decoded.budget = Math.round(budget);
-  }
+  const { amount } = parseBudgetInput(params.get('budget') ?? '', 'whole');
+  if (amount !== null) decoded.budget = amount;
 
   const depth = Number(params.get('depth'));
   if (params.get('depth') !== null && Number.isFinite(depth)) {
@@ -109,4 +119,84 @@ export function decodeBoreholeExplorerState(params: URLSearchParams): Partial<Bo
   }
 
   return decoded;
+}
+
+export function fitBoreholeExplorer({ budget, depth, purpose, location }: Pick<BoreholeExplorerState, 'budget' | 'depth' | 'purpose' | 'location'>) {
+  return fitBoreholeToBudget({
+    budget, depth, purpose, location, areaType: boreholeAreaType(location),
+    councilFee: LOCATION_DEFAULTS[location].councilFee,
+  });
+}
+
+// The fit picks equipment for the whole job. Price only the rows left on,
+// including the tests and flushing that are outside the fitter's subtotal.
+export function boreholeExplorerCosts({
+  depth, purpose, location, enabledCards, casingGrade, pumpType, tankSize, useCombo,
+}: Omit<BoreholeExplorerState, 'budget' | 'userPickedComponents'>) {
+  const diameter = purpose === 'domestic' ? '140mm' : '180mm';
+  const tank = getTankCost(tankSize, useCombo);
+  const costs = {
+    drilling: enabledCards.drilling ? getDrillingCost(depth) : 0,
+    casing: enabledCards.casing ? getCasingExtras(casingGrade, diameter).total : 0,
+    pump: enabledCards.pump ? getPumpSetCost(pumpType, depth, purpose) : 0,
+    tank: enabledCards.tank ? tank.cost : 0,
+    services: enabledCards.services
+      ? getSurveyCost(boreholeAreaType(location)) + P.borehole_flushing + P.yield_test + P.water_test_bacteriological
+      : 0,
+    permits: enabledCards.permits ? P.zinwa_permit_gw1 + LOCATION_DEFAULTS[location].councilFee : 0,
+    transport: enabledCards.transport ? getTransportCost(location) : 0,
+  };
+  return {
+    ...costs,
+    totalAllocated: BOREHOLE_CARD_IDS.reduce((sum, id) => sum + costs[id], 0),
+    pumpDesc: getPumpPrice(pumpType, depth).desc,
+    tankDesc: tank.desc,
+    casingLabel: getCasingLabel(casingGrade),
+  };
+}
+
+const PUMP_LABELS: Record<PumpType, string> = {
+  solar: 'Solar pump',
+  hybrid: 'Hybrid AC/DC pump',
+  electric: 'Electric pump',
+  hand: 'Hand pump',
+};
+
+export function boreholeShareSummary(options: Partial<BoreholeExplorerState> & { budget: number }) {
+  const state = { ...BOREHOLE_EXPLORER_DEFAULTS, ...options };
+  const { budget, depth, location, enabledCards, purpose } = state;
+  const components = state.userPickedComponents && state.pumpType && state.casingGrade && state.tankSize && state.useCombo !== undefined
+    ? { pumpType: state.pumpType, casingGrade: state.casingGrade, tankSize: state.tankSize, useCombo: state.useCombo }
+    : fitBoreholeExplorer(state);
+  const costs = boreholeExplorerCosts({ ...state, ...components });
+  const { totalAllocated } = costs;
+  const over = totalAllocated > budget ? ` · ${formatUsdAmount(totalAllocated - budget, true)} over budget` : '';
+  const place = location === 'other' ? 'Zimbabwe' : location.charAt(0).toUpperCase() + location.slice(1);
+  const lines = [`${formatUsdAmount(totalAllocated, true)} allocated${over} · ${place}`];
+
+  const drilling = [];
+  if (costs.drilling) drilling.push(`${depth} m drilling`);
+  // Standard casing is only supplied with drilling. An upgrade costs extra.
+  if (costs.casing || (enabledCards.casing && costs.drilling)) {
+    const diameter = purpose === 'domestic' ? '140' : '180';
+    drilling.push(`${diameter} mm ${costs.casingLabel.split(' — ')[0]} casing${costs.casing ? ' upgrade' : ''}`);
+  }
+  if (drilling.length) lines.push(drilling.join(' · '));
+
+  const equipment = [];
+  if (costs.pump) equipment.push(PUMP_LABELS[components.pumpType]);
+  if (costs.tank) {
+    const combo = components.useCombo && ['5000', '10000'].includes(components.tankSize);
+    equipment.push(`${formatQuantity(Number(components.tankSize), 'L')} tank + stand${combo ? ' combo' : ''}`);
+  }
+  if (equipment.length) lines.push(equipment.join(' · '));
+
+  const extras = [];
+  if (costs.services) extras.push('Survey & tests');
+  if (costs.permits) extras.push('Permits');
+  if (costs.transport) extras.push('Transport');
+  if (extras.length) lines.push(extras.join(' · '));
+  if (!totalAllocated) lines.push('No work allocated');
+
+  return { headline: `Borehole budget of ${formatUsdAmount(budget, true)}`, lines };
 }

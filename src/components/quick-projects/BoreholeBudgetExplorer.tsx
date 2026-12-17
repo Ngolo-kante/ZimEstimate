@@ -3,7 +3,7 @@
 import Switch from '@/components/ui/Switch';
 
 import { parseBudgetInput } from '@/lib/estimators/budgetInput';
-import { formatUsd, formatQuantity } from '@/lib/format';
+import { formatUsd, formatUsdAmount, formatQuantity } from '@/lib/format';
 
 import '@/styles/budget-explorer.css';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -38,16 +38,11 @@ import { calculateBoreholeBOQ } from '@/lib/quick-projects/borehole/calculations
 // two copies drifted — the explorer showed one casing grade and the BOQ quoted
 // another.
 import {
-  fitBoreholeToBudget,
   getCasingExtras,
   getCasingLabel,
-  getDrillingCost,
   getExtraDrillingMetres,
-  getPumpPrice,
   getPumpSetCost,
-  getSurveyCost,
   getTankCost,
-  getTransportCost,
   TRANSPORT_NOTE,
   type CasingGrade,
   type PumpType,
@@ -55,7 +50,10 @@ import {
 } from '@/lib/quick-projects/borehole/pricing';
 import type { BOQItem, LaborConfig, Answers } from '@/lib/quick-projects/engine/types';
 import {
-  BOREHOLE_CARD_IDS,
+  BOREHOLE_EXPLORER_DEFAULTS,
+  boreholeExplorerCosts,
+  boreholeShareSummary,
+  fitBoreholeExplorer,
   decodeBoreholeExplorerState,
   encodeBoreholeExplorerState,
 } from '@/lib/quick-projects/borehole/explorerUrl';
@@ -121,24 +119,16 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
   })();
 
   // Depth slider
-  const [depth, setDepth] = useState<number>(40);
+  const [depth, setDepth] = useState(BOREHOLE_EXPLORER_DEFAULTS.depth);
 
   // Purpose
-  const [purpose, setPurpose] = useState<'domestic' | 'commercial'>('domestic');
+  const [purpose, setPurpose] = useState(BOREHOLE_EXPLORER_DEFAULTS.purpose);
 
   // Location
-  const [location, setLocation] = useState<string>('other');
+  const [location, setLocation] = useState(BOREHOLE_EXPLORER_DEFAULTS.location);
 
   // Enabled cards
-  const [enabledCards, setEnabledCards] = useState<Record<string, boolean>>({
-    drilling: true,
-    casing: true,
-    pump: true,
-    tank: true,
-    services: true,
-    permits: true,
-    transport: true,
-  });
+  const [enabledCards, setEnabledCards] = useState(BOREHOLE_EXPLORER_DEFAULTS.enabledCards);
 
   // Options
   const [pumpType, setPumpType] = useState<PumpType>('solar');
@@ -173,8 +163,8 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
   // allocated whether the budget was $15,000 or $2,000 — a maxed-out bar and
   // "$3,495 over" that no amount of typing would change.
   const fit = useMemo(
-    () => budget === null ? null : fitBoreholeToBudget({ budget, depth, purpose, areaType, councilFee: locMeta.councilFee, location }),
-    [budget, depth, purpose, areaType, locMeta.councilFee, location],
+    () => budget === null ? null : fitBoreholeExplorer({ budget, depth, purpose, location }),
+    [budget, depth, purpose, location],
   );
 
   useEffect(() => {
@@ -199,7 +189,7 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const shared = decodeBoreholeExplorerState(params);
-    // The link decoder rounds budgets. Validate the original text like a paste.
+    // Preserve the original text so invalid entries still show a field error.
     const rawBudget = params.get('budget');
     if (rawBudget !== null) setBudgetInput(rawBudget);
     if (shared.depth !== undefined) setDepth(shared.depth);
@@ -218,44 +208,8 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
   const diameter = purpose === 'domestic' ? '140mm' as const : '180mm' as const;
 
   // ── Costs ─────────────────────────────────────────────────────────────────
-  const costs = useMemo(() => {
-    // The 40 m package carries 20 m of Class 6 casing, the gravel and seal;
-    // the casing card is only what a better grade adds.
-    const drillingCost = enabledCards.drilling ? getDrillingCost(depth) : 0;
-    const casingCost = enabledCards.casing ? getCasingExtras(casingGrade, diameter).total : 0;
-
-    const pump = getPumpPrice(pumpType, depth);
-    const pumpCost = enabledCards.pump ? getPumpSetCost(pumpType, depth, purpose) : 0;
-
-    const tank = getTankCost(tankSize, useCombo);
-    const tankCost = enabledCards.tank ? tank.cost : 0;
-
-    const surveyCost = getSurveyCost(areaType);
-    const servicesCost = enabledCards.services
-      ? surveyCost + P.borehole_flushing + P.yield_test + P.water_test_bacteriological
-      : 0;
-
-    const permitsCost = enabledCards.permits ? P.zinwa_permit_gw1 + locMeta.councilFee : 0;
-
-    const transportCost = enabledCards.transport ? getTransportCost(location) : 0;
-
-    return {
-      drilling: drillingCost,
-      casing: casingCost,
-      pump: pumpCost,
-      tank: tankCost,
-      services: servicesCost,
-      permits: permitsCost,
-      transport: transportCost,
-      pumpDesc: pump.desc,
-      tankDesc: tank.desc,
-      casingLabel: getCasingLabel(casingGrade),
-    };
-  }, [enabledCards, depth, pumpType, casingGrade, tankSize, useCombo, purpose, diameter, areaType, locMeta, location]);
-
-  const totalAllocated = Object.entries(costs)
-    .filter(([k]) => !['pumpDesc', 'tankDesc', 'casingLabel'].includes(k))
-    .reduce((s, [, v]) => s + (typeof v === 'number' ? v : 0), 0);
+  const costs = boreholeExplorerCosts({ enabledCards, depth, pumpType, casingGrade, tankSize, useCombo, purpose, location });
+  const { totalAllocated } = costs;
   const remaining = budget === null ? 0 : budget - totalAllocated;
 
   const setCardEnabled = useCallback((id: string, checked: boolean) => {
@@ -268,7 +222,7 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
 
   if (!fit || budget === null) return renderExplorer(null);
 
-  const budgetPct = Math.min(100, Math.round((totalAllocated / budget) * 100));
+  const budgetPct = (totalAllocated / budget) * 100;
 
   // Everything the user chose. Previously only the first six went across, so
   // the BOQ re-picked the pump, the casing grade and the tank for itself and
@@ -332,30 +286,12 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
   };
 
   const handleShare = async () => {
-    const shareText = [
-      'ZimEstimate Borehole Budget',
-      `Budget: ${formatUsd(budget)}`,
-      `Depth: ${depth}m`,
-      `Pump: ${pumpType}`,
-      `Allocated: ${formatUsd(totalAllocated, { wholeDollars: true })} (${budgetPct}% of budget)`,
-    ].join('\n');
-
-    /* A link that rebuilds this borehole, rather than the page's bare address,
-       which opened an empty explorer for whoever received it. */
-    const link = `${window.location.origin}/quick-budget?${encodeBoreholeExplorerState({
-      budget,
-      depth,
-      purpose,
-      location,
-      enabledCards: Object.fromEntries(
-        BOREHOLE_CARD_IDS.map((id) => [id, Boolean(enabledCards[id])]),
-      ) as Record<(typeof BOREHOLE_CARD_IDS)[number], boolean>,
-      pumpType,
-      casingGrade,
-      tankSize,
-      useCombo,
-      userPickedComponents,
-    }).toString()}&src=share`;
+    const state = {
+      budget, depth, purpose, location, enabledCards, pumpType, casingGrade, tankSize, useCombo, userPickedComponents,
+    };
+    const link = `${window.location.origin}/quick-budget?${encodeBoreholeExplorerState(state)}&src=share`;
+    const { headline, lines } = boreholeShareSummary(state);
+    const shareText = [`${headline} — ZimEstimate`, ...lines].join('\n');
 
     try {
       if (navigator.share) {
@@ -602,17 +538,17 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
     <>
       {/* ── Budget Progress Bar ──────────────────────────────────────────────── */}
       <div className="explorer-card mb-6 border border-[var(--color-worksheet-track)] p-3">
-        <div className="flex justify-between text-sm mb-2">
-          <span className="whitespace-nowrap tabular-nums font-semibold text-[var(--color-worksheet-label)]">{formatUsd(totalAllocated, { wholeDollars: true })} allocated</span>
+        <div className="flex flex-wrap justify-between gap-1 text-sm mb-2">
+          <span className="whitespace-nowrap tabular-nums font-semibold text-[var(--color-worksheet-label)]">{formatUsdAmount(totalAllocated, true)} allocated</span>
           <span className={`font-semibold ${remaining >= 0 ? 'text-[var(--color-funded-value)]' : 'text-[var(--color-validation-text)]'}`}>
-            {remaining >= 0 ? `${formatUsd(remaining, { wholeDollars: true })} remaining` : `${formatUsd(Math.abs(remaining), { wholeDollars: true })} over budget`}
+            {remaining >= 0 ? `${formatUsdAmount(remaining, true)} remaining` : `${formatUsdAmount(Math.abs(remaining), true)} over budget`}
           </span>
         </div>
         {/* Over budget on an auto-fitted configuration means something specific:
             we already went as lean as a working borehole allows and it still
             does not fit. Saying so beats an unexplained red bar that looks like
             the user has over-specified something they could turn off. */}
-        {fit.budgetTooLow && !userPickedComponents && (
+        {fit.budgetTooLow && !userPickedComponents && remaining < 0 && Object.values(enabledCards).every(Boolean) && (
           <p className="mb-2 text-xs text-[var(--color-text-secondary)]">
             This is already the leanest working setup at {depth}m — a hand pump and
             standard casing. Reduce the depth or raise the budget to close the gap.
@@ -640,9 +576,9 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
         <div className="explorer-grid explorer-summary-grid grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm">
           {[
             { label: 'Depth', value: `${depth}m`, show: enabledCards.drilling },
-            { label: 'Casing', value: `${diameter} ${getCasingLabel(casingGrade).split(' — ')[0]}`, show: enabledCards.casing },
+            { label: 'Casing', value: `${diameter} ${getCasingLabel(casingGrade).split(' — ')[0]}`, show: costs.casing > 0 || (enabledCards.casing && enabledCards.drilling) },
             { label: 'Pump', value: pumpType.charAt(0).toUpperCase() + pumpType.slice(1), show: enabledCards.pump },
-            { label: 'Tank', value: tankSize === 'none' ? 'None' : formatQuantity(Number(tankSize), 'L'), show: enabledCards.tank },
+            { label: 'Tank', value: formatQuantity(Number(tankSize), 'L'), show: costs.tank > 0 },
             { label: 'Location', value: location.charAt(0).toUpperCase() + location.slice(1), show: true },
             { label: 'Purpose', value: purpose.charAt(0).toUpperCase() + purpose.slice(1), show: true },
           ]
@@ -660,10 +596,10 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
           <p className="text-xs font-semibold text-[var(--color-choice-label)] mb-1">Assumptions</p>
           <ul className="text-xs text-[var(--color-link-strong)] space-y-0.5">
             <li>Prices: Zimbabwe market, October 2026</li>
-            <li>Drilling: ${P.drilling_package_40m} for the first {P.drilling_package_depth_m} m (drillers quote $700–1,000), then ${P.extra_drilling_per_m}/m. Includes {P.drilling_package_casing_m} m of casing and the driller&apos;s fees</li>
-            <li>Extra casing: ${P.casing_upvc_140_c6}/m or more beyond the {P.drilling_package_casing_m} m included</li>
+            {enabledCards.drilling && <li>Drilling: ${P.drilling_package_40m} for the first {P.drilling_package_depth_m} m (drillers quote $700–1,000), then ${P.extra_drilling_per_m}/m. Includes {P.drilling_package_casing_m} m of casing and the driller&apos;s fees</li>}
+            {enabledCards.casing && <li>Extra casing: ${P.casing_upvc_140_c6}/m or more beyond the {P.drilling_package_casing_m} m included</li>}
             <li>Outside Harare: usually $100–200 more, mostly transport</li>
-            <li>Solar packages: pump, panels, controller, pipes, cable and installation</li>
+            {costs.pump > 0 && pumpType === 'solar' && <li>Solar packages: pump, panels, controller, pipes, cable and installation</li>}
             <li>Every price can be changed in the full BOQ</li>
             {!enabledCards.permits && <li className="text-[var(--color-allowance-label)] font-semibold">Permits disabled — ZINWA permit is legally required</li>}
           </ul>
@@ -700,7 +636,7 @@ export default function BoreholeBudgetExplorer({ onBack, backLabel = 'Back to Bo
                   <div className="flex items-center justify-between">
                     <span className={`font-semibold text-sm ${card.enabled ? 'text-[var(--color-text)]' : 'text-[var(--color-text-secondary)]'}`}>{card.label}</span>
                     <span className={`text-lg font-bold tabular-nums ${card.enabled ? 'text-[var(--color-text)]' : 'text-[var(--color-text-muted)]'}`}>
-                      {formatUsd(card.cost, { wholeDollars: true })}
+                      {formatUsdAmount(card.cost, true)}
                     </span>
                   </div>
                   <p className="text-xs text-[var(--color-text-secondary)] mt-0.5 truncate">{card.description}</p>

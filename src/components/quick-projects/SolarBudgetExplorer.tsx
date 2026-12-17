@@ -53,13 +53,14 @@ import {
   type SolarWiringKit,
 } from '@/lib/quick-projects/solar/boq';
 import { budgetBoq } from '@/lib/quick-projects/solar/budgetBoq';
-import { allocateBudget, priorityBrands, solarAllocationTotal, type Objective } from '@/lib/quick-projects/solar/allocateBudget';
+import { solarAllocationTotal, type Objective } from '@/lib/quick-projects/solar/allocateBudget';
 import { BACKUP_LOADS, backupHours, describeBackup } from '@/lib/quick-projects/solar/backupHours';
 import {
   decodeSolarExplorerState,
   encodeSolarExplorerState,
   parseInstallationQuote,
-  SOLAR_CARD_IDS,
+  allocateSolarExplorer,
+  solarShareSummary,
   SOLAR_EXPLORER_DEFAULTS,
 } from '@/lib/quick-projects/solar/explorerUrl';
 import type { BOQItem, LaborConfig } from '@/lib/quick-projects/engine/types';
@@ -294,7 +295,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
 
   // Defaults, and why each is on or off, live in SOLAR_EXPLORER_DEFAULTS —
   // shared with the link preview so the two cannot describe different systems.
-  const [enabledCards, setEnabledCards] = useState<Record<string, boolean>>({
+  const [enabledCards, setEnabledCards] = useState({
     ...SOLAR_EXPLORER_DEFAULTS.enabledCards,
   });
 
@@ -312,9 +313,6 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
   const [inverterPick, setInverterBrand] = useState<string>();
   const [batteryPick, setBatteryBrand] = useState<string>();
   const [declinedOffer, setDeclinedOffer] = useState<string>();
-  const { panelBrand, inverterBrand, batteryBrand: priorityBattery } = priorityBrands(objective, SOLAR_EXPLORER_DEFAULTS, {
-    panelBrand: panelPick, inverterBrand: inverterPick, batteryBrand: batteryPick,
-  });
 
   /* Open on the estimate a shared link describes. Read from window.location
      after mount, like the page around it, rather than in the initial state:
@@ -323,7 +321,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const shared = decodeSolarExplorerState(params);
-    // The link decoder rounds budgets. Validate the original text like a paste.
+    // Preserve the original text so invalid entries still show a field error.
     const rawBudget = params.get('budget');
     if (rawBudget !== null) setBudgetInput(rawBudget);
     if (shared.objective) setObjective(shared.objective);
@@ -346,40 +344,12 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
   const [comboLoaded, setComboLoaded] = useState<string | null>(null);
   const budgetRef = useRef<HTMLDivElement>(null);
 
-  // Resolve brand objects
-  const pBrand = PANEL_BRANDS.find((b) => b.brand === panelBrand) ?? PANEL_BRANDS[1];
-  const iBrand = INVERTER_BRANDS.find((b) => b.brand === inverterBrand) ?? INVERTER_BRANDS[0];
-  const sizingInput = useMemo(
-    () => budget === null ? null : {
-      totalBudget: budget,
-      panelBrand: pBrand,
-      inverterBrand: iBrand,
-      enabledCards,
-      objective,
-      installCustom,
-      laborPct,
-      redistribute,
-      wiringKit,
-    },
-    [budget, pBrand, iBrand, enabledCards, objective, installCustom, laborPct, redistribute, wiringKit],
-  );
-
-  /* A default brand the budget cannot buy at all is not the buyer's choice.
-     Battery comes first for buyers here, so the cheaper unit that fits is used
-     instead. A brand the buyer picked is never swapped: it gets the Keep or
-     Switch offer below. */
-  const batteryBrand = useMemo(() => {
-    const preferred = BATTERY_BRANDS.find((b) => b.brand === priorityBattery) ?? BATTERY_BRANDS[2];
-    if (batteryPick || !sizingInput || !enabledCards.battery) return preferred.brand;
-    const trial = allocateBudget({ ...sizingInput, batteryBrand: preferred });
-    return trial.battery.units === 0 && trial.storageOffer ? trial.storageOffer.brand.brand : preferred.brand;
-  }, [priorityBattery, batteryPick, sizingInput, enabledCards.battery]);
-  const bBrand = BATTERY_BRANDS.find((b) => b.brand === batteryBrand) ?? BATTERY_BRANDS[2];
-
-  // Compute allocation
   const allocation = useMemo(
-    () => sizingInput && allocateBudget({ ...sizingInput, batteryBrand: bBrand }),
-    [sizingInput, bBrand],
+    () => budget === null ? null : allocateSolarExplorer({
+      budget, objective, enabledCards, installCustom, laborPct, redistribute, wiringKit,
+      panelBrand: panelPick, inverterBrand: inverterPick, batteryBrand: batteryPick,
+    }),
+    [budget, objective, enabledCards, installCustom, laborPct, redistribute, wiringKit, panelPick, inverterPick, batteryPick],
   );
 
   const totalAllocated = allocation ? solarAllocationTotal(allocation) : 0;
@@ -435,6 +405,12 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
   // Freed budget suggestions — shown when significant unallocated budget exists
   const hasFreedBudget = remaining > 120;
 
+  const pBrand = allocation.panels.brand;
+  const iBrand = allocation.inverter.brand;
+  const bBrand = allocation.battery.brand;
+  const panelBrand = pBrand.brand;
+  const inverterBrand = iBrand.brand;
+  const batteryBrand = bBrand.brand;
   const systemKw = allocation.panels.count * pBrand.watt / 1000;
   const storageKwh = formatQuantity(allocation.battery.units * allocation.battery.brand.unitKwh);
   const hasInverter = enabledCards.inverter && allocation.inverter.kva > 0;
@@ -489,21 +465,13 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
       batteryBrand,
       laborPct,
       installCustom,
-      enabledCards: Object.fromEntries(
-        SOLAR_CARD_IDS.map((id) => [id, Boolean(enabledCards[id])]),
-      ) as Record<(typeof SOLAR_CARD_IDS)[number], boolean>,
+      enabledCards,
       redistribute,
       wiringKit,
     }).toString()}&src=share`;
 
-    const shareText = [
-      `What ${usd(budget)} buys in solar — ZimEstimate`,
-      ...(systemKw ? [`${systemKw} kW of panels`] : []),
-      ...(hasInverter ? [`${allocation.inverter.kva} kVA inverter`] : []),
-      ...(allocation.battery.units > 0 ? [`${storageKwh} kWh battery`] : []),
-      ...(canBackUp ? [`${BACKUP_LOADS[1].label} for ${describeBackup(backupWithFridge)} when ZESA is off`] : []),
-      `Total ${usd(totalAllocated)}`,
-    ].join('\n');
+    const { headline, lines } = solarShareSummary(budget, allocation, wiringKit);
+    const shareText = [`${headline} — ZimEstimate`, ...lines].join('\n');
 
     try {
       if (navigator.share) {
@@ -596,7 +564,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
           : `${bBrand.label} · $${bBrand.unitPrice}/${bBrand.unitKwh}kWh`,
       /* What the kWh figure means to the person buying it. */
       outcome: canBackUp
-        ? `Keeps ${BACKUP_LOADS[1].label} on for ${describeBackup(backupWithFridge)} when ZESA is off`
+        ? `Once wired and installed, this can keep ${BACKUP_LOADS[1].label} on for ${describeBackup(backupWithFridge)} when ZESA is off`
         : undefined,
       hasBrandPicker: true,
       hasCustomInput: false,
@@ -909,7 +877,7 @@ export default function SolarBudgetExplorer({ onBack, backLabel = 'Back to Solar
                   { label: 'Inverter', value: `${allocation.inverter.kva} kVA`, show: hasInverter },
                   { label: 'Battery', value: `${storageKwh} kWh`, show: enabledCards.battery && allocation.battery.units > 0 },
                   {
-                    label: 'Load-shedding',
+                    label: 'Load-shedding once installed',
                     value: backupWithFridge >= 24 ? '24 h+' : `~${backupWithFridge} h with fridge`,
                     show: canBackUp,
                   },
